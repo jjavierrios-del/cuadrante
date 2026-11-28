@@ -406,7 +406,7 @@ function canon(x){
   return JSON.stringify(x);
 }
 const SYNC_META = ["publishedAt","publishedBy","tienePass","updatedAt","buzon","year","adminPass","adminPass2"];
-const SYNC_MAPAS = ["assignments","traficoHoras","horasExtra","registro","diasLibres","official","cerradoAdm","archivado","historial","baseline","rotantes","puerta","guardiaRot","permisosCupo","rotBloqueados","repartos","rotantesLeyenda"];
+const SYNC_MAPAS = ["assignments","traficoHoras","horasExtra","registro","respRevisadas","diasLibres","official","cerradoAdm","archivado","historial","baseline","rotantes","puerta","guardiaRot","permisosCupo","rotBloqueados","repartos","rotantesLeyenda"];
 // En la bandeja, lo publicado no lleva los motivos: no cuenta como diferencia
 const sinPrivado = it => { if(!it || typeof it!=="object") return it; const c = JSON.parse(JSON.stringify(it)); if(c.req) delete c.req.note; delete c.texto; delete c.motivo; return c; };
 function fusionar(base, local, remoto){
@@ -715,6 +715,8 @@ let state = {
   horasExtra: {},
   // v201: registro de cambios: {id: {at, mes, por, accion, det, celdas:[{k, a, d}], espera, masivo, porPid}}
   registro: {},
+  // v208: respuestas «falta o sobra algún tráfico» que el coordinador ya ha revisado: {"recId|pid": fecha}
+  respRevisadas: {},
   // Días que un facultativo ha pedido no trabajar. Clave "pid|fecha" → true.
   // El generador no le asigna nada ese día y NO cuentan como jornada exigible.
   diasLibres: {},
@@ -1315,7 +1317,7 @@ function loadState(){
       if(d.adminPass) state.adminPass = d.adminPass;
       if(d.adminPass2) state.adminPass2 = d.adminPass2;
       state.rotBloqueados = d.rotBloqueados||{};
-      state.traficoHoras = d.traficoHoras||{}; state.horasExtra = heLimpiar(d.horasExtra); state.registro = (d.registro && typeof d.registro==="object") ? d.registro : {};
+      state.traficoHoras = d.traficoHoras||{}; state.horasExtra = heLimpiar(d.horasExtra); state.registro = (d.registro && typeof d.registro==="object") ? d.registro : {}; state.respRevisadas = (d.respRevisadas && typeof d.respRevisadas==="object") ? d.respRevisadas : {};
       state.diasLibres = d.diasLibres||{};
       state.permisosCupo = d.permisosCupo||{};
       state.bandeja = Array.isArray(d.bandeja) ? d.bandeja : [];
@@ -1689,7 +1691,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v207";
+const APP_VERSION = "v208";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -6393,7 +6395,7 @@ function viewHorasExtras(){
           const bien = para.filter(id=>rs.lista[id] && rs.lista[id].estado==="bien"), rev = para.filter(id=>rs.lista[id] && rs.lista[id].estado!=="bien"), sin = para.filter(id=>!rs.lista[id]);
           const nom = id => esc((state.physicians.find(p=>p.id===id)||{}).name||id);
           return '<div id="he-resp" style="margin-top:6px;font-size:13px"><b>'+(bien.length+rev.length)+' de '+para.length+' han respondido.</b>'+
-            (rev.length ? '<div style="margin-top:4px;color:#b91c1c"><b>Falta o sobra alguna ('+rev.length+'):</b><br>'+rev.map(id=>nom(id)+(rs.lista[id].texto?': «'+esc(rs.lista[id].texto)+'»':'')).join("<br>")+'</div>' : '')+
+            (rev.length ? '<div style="margin-top:4px;color:#b91c1c"><b>Falta o sobra alguna ('+rev.length+'):</b><br>'+rev.map(id=>nom(id)+(rs.lista[id].texto?': «'+esc(rs.lista[id].texto)+'»':'')+((state.respRevisadas||{})[r0.id+"|"+id]?' <span style="color:var(--emerald-700)">✓ revisado</span>':'')).join("<br>")+'</div>' : '')+
             (bien.length ? '<div style="margin-top:4px;color:var(--emerald-700)">Están bien: '+bien.map(nom).join(", ")+'</div>' : '')+
             (sin.length ? '<div style="margin-top:4px" class="muted">Sin responder: '+sin.map(nom).join(", ")+'</div>' : '')+'</div>'; })()
         : '')+'</div>'+
@@ -7943,10 +7945,12 @@ function pendLista(){
   if(PEND.respuestas && PEND.respuestas.lista){
     const L = PEND.respuestas.lista, rec = PEND.respuestas.rec;
     const para = rec.para==="todos" ? state.physicians.map(p=>p.id) : (rec.para||[]);
-    const revisar = para.filter(pid=>L[pid] && L[pid].estado==="revisar"), sin = para.filter(pid=>!L[pid]);
+    const yaRev = pid=>!!(state.respRevisadas||{})[rec.id+"|"+pid];         // v208
+    const revisar = para.filter(pid=>L[pid] && L[pid].estado==="revisar" && !yaRev(pid)), sin = para.filter(pid=>!L[pid]);
     const pr = String(rec.mes||"").split("-").map(Number); const mesTxt = pr[1] ? MONTHS[pr[1]-1] : "";
     if(revisar.length) out.push({nivel:"media", titulo:revisar.length+" dice"+(revisar.length>1?"n":"")+" que le falta o sobra algún tráfico de "+mesTxt,
-      lineas:revisar.map(pid=>repNombre(pid)+(L[pid].texto?": «"+L[pid].texto+"»":"")), boton:boton("Ver tráficos", 'data-action="pend-ir" data-tab="traficos"')});
+      lineas:revisar.map(pid=>repNombre(pid)+(L[pid].texto?": «"+L[pid].texto+"»":"")), boton:boton("Ver tráficos", 'data-action="pend-ir" data-tab="traficos"'),
+      boton2:boton("Marcar como revisado", 'data-action="pend-resp-revisada" data-rec="'+esc(rec.id)+'" data-pids="'+esc(revisar.join(","))+'"')});
     if(sin.length) out.push({nivel:"info", titulo:sin.length+" sin responder al recordatorio de tráficos de "+mesTxt, lineas:[sin.map(repNombre).join(", ")], boton:null});
   }
   // 8) Mantenimiento
@@ -7970,7 +7974,9 @@ function viewPendientes(){
   lista.forEach(x=>{
     const c = COL[x.nivel];
     h += '<div class="card pend-item" style="border-color:'+c[0]+';background:'+c[1]+'"><div class="row between" style="align-items:center;gap:8px;flex-wrap:wrap">'+
-      '<b style="font-size:15px;color:'+c[0]+'">'+esc(x.titulo)+'</b>'+(x.boton ? '<button class="btn" '+x.boton.attrs+' style="padding:4px 10px;font-size:13px">'+esc(x.boton.txt)+'</button>' : '')+'</div>'+
+      '<b style="font-size:15px;color:'+c[0]+'">'+esc(x.titulo)+'</b>'+((x.boton||x.boton2) ? '<span class="row" style="gap:6px;flex-wrap:wrap">'+
+        (x.boton ? '<button class="btn" '+x.boton.attrs+' style="padding:4px 10px;font-size:13px">'+esc(x.boton.txt)+'</button>' : '')+
+        (x.boton2 ? '<button class="btn" '+x.boton2.attrs+' style="padding:4px 10px;font-size:13px">'+esc(x.boton2.txt)+'</button>' : '')+'</span>' : '')+'</div>'+
       (x.lineas.length ? '<div style="margin-top:6px;font-size:13px">'+x.lineas.map(l=>'<div style="padding:2px 0">'+esc(l)+'</div>').join("")+'</div>' : '')+'</div>';
   });
   return h;
@@ -9517,7 +9523,7 @@ function aplicarCopia(d){
       if(d.adminPass) state.adminPass = d.adminPass;
       if(d.adminPass2) state.adminPass2 = d.adminPass2;
       state.rotBloqueados = d.rotBloqueados||{};
-      state.traficoHoras = d.traficoHoras||{}; state.horasExtra = heLimpiar(d.horasExtra); state.registro = (d.registro && typeof d.registro==="object") ? d.registro : {};
+      state.traficoHoras = d.traficoHoras||{}; state.horasExtra = heLimpiar(d.horasExtra); state.registro = (d.registro && typeof d.registro==="object") ? d.registro : {}; state.respRevisadas = (d.respRevisadas && typeof d.respRevisadas==="object") ? d.respRevisadas : {};
       state.diasLibres = d.diasLibres||{};
       state.permisosCupo = d.permisosCupo||{};
       state.bandeja = Array.isArray(d.bandeja) ? d.bandeja : [];
@@ -11852,6 +11858,11 @@ document.addEventListener("click", e=>{
       break;
     }
     case "miscambios-todos": { ui.misCambiosTodos = true; render(); break; }
+    case "pend-resp-revisada": {
+      state.respRevisadas = state.respRevisadas || {}; const ahoraR = new Date().toISOString();
+      String(el.dataset.pids||"").split(",").filter(Boolean).forEach(pid=>{ state.respRevisadas[el.dataset.rec+"|"+pid] = ahoraR; });
+      save(); render(); break;
+    }
     case "misemana-plegar": { const KEY = "cuadrante-misemana-v1"; try{ localStorage.setItem(KEY, localStorage.getItem(KEY)==="0" ? "1" : "0"); }catch(e){} render(); break; }
     case "reccust-ir": { ui.tab = "solicitudes"; ui.solModo = "peticiones"; ui.petSub = "custodia"; render(); break; }
     case "he-anadir": case "he-quitar": {
@@ -12229,7 +12240,7 @@ function applyPublished(d){
   state.rotantesLeyenda = Object.assign({R1:"",R2:"",R3:"",R4:"",R5:""}, d.rotantesLeyenda||{});
   if(d.adminPass) state.adminPass = d.adminPass;   // la contraseña llega con la publicación
   state.rotBloqueados = d.rotBloqueados||{};
-  state.traficoHoras = d.traficoHoras||{}; state.horasExtra = heLimpiar(d.horasExtra); state.registro = (d.registro && typeof d.registro==="object") ? d.registro : {};
+  state.traficoHoras = d.traficoHoras||{}; state.horasExtra = heLimpiar(d.horasExtra); state.registro = (d.registro && typeof d.registro==="object") ? d.registro : {}; state.respRevisadas = (d.respRevisadas && typeof d.respRevisadas==="object") ? d.respRevisadas : {};
   state.diasLibres = d.diasLibres||{};
   state.permisosCupo = d.permisosCupo||{};
   state.bandeja = Array.isArray(d.bandeja) ? d.bandeja : [];
