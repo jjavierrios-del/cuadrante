@@ -1,4 +1,4 @@
-const CACHE = "cuadrante-pwa-v206";
+const CACHE = "cuadrante-pwa-v207";
 const ASSETS = ["./", "./index.html", "./avisos-comun.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./icon-180.png"];
 
 self.addEventListener("install", (e) => {
@@ -88,14 +88,17 @@ async function avisoPreparar(soloFoto) {
   const esCompa = pid !== "__coord__" && pid !== "__admvo__";
   if (quien.buzon && (!esCompa || quien.clave)) {
     try {
-      const rm = await fetch(String(quien.buzon).replace(/\/+$/, "") + "/motivos?pid=" + encodeURIComponent(pid) + (esCompa ? "&clave=" + encodeURIComponent(quien.clave) : "") + "&t=" + Date.now(), { cache: "no-store" });
+      const cm = new AbortController(); setTimeout(() => cm.abort(), 6000);           // v207
+      const rm = await fetch(String(quien.buzon).replace(/\/+$/, "") + "/motivos?pid=" + encodeURIComponent(pid) + (esCompa ? "&clave=" + encodeURIComponent(quien.clave) : "") + "&t=" + Date.now(), { cache: "no-store", signal: cm.signal });
       if (rm.ok) { const dm = await rm.json(); if (dm && Array.isArray(dm.motivos)) motivos = dm.motivos; }
     } catch (e) { /* sin motivos: se deduce del cuadrante */ }
   }
   let d = {};
   // v202: primero el servidor, con la clave del dispositivo; si no, lo publicado en GitHub
   if (quien.buzon && quien.claveDatos) {
-    try { const r = await fetch(String(quien.buzon).replace(/\/+$/, "") + "/datos?clave=" + encodeURIComponent(quien.claveDatos) + "&t=" + Date.now(), { cache: "no-store" }); if (r.ok) { const x = await r.json(); if (x && x.assignments) d = x; } } catch (e) { /* se prueba con GitHub */ }
+    try { const c = new AbortController(); const tt = setTimeout(() => c.abort(), 6000);       // v207: sin esperar sin límite
+      const r = await fetch(String(quien.buzon).replace(/\/+$/, "") + "/datos?clave=" + encodeURIComponent(quien.claveDatos) + "&t=" + Date.now(), { cache: "no-store", signal: c.signal }); clearTimeout(tt);
+      if (r.ok) { const x = await r.json(); if (x && x.assignments) d = x; } } catch (e) { /* se prueba con GitHub */ }
   }
   if (!d.assignments) { try { const r = await fetch(avisoUrlDatos(), { cache: "no-store" }); if (r.ok) d = await r.json(); } catch (e) { /* sin conexión */ } }
   try {

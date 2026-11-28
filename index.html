@@ -336,6 +336,16 @@ function repoRawUrl(){
 // (coordinador: la de publicar; administración: la suya; compañeros: la de envío). Si no hay clave
 // o el servidor no contesta, se sigue leyendo lo publicado en GitHub, como siempre.
 let DATOS_CLAVE_MALA = false;
+// v207: nunca esperar al servidor sin límite. Si no contesta a tiempo (p. ej. bloqueos de Cloudflare
+// de algunas operadoras durante el fútbol), se sigue con lo publicado y no se le vuelve a esperar en 2 min.
+let SRV_FALLO_HASTA = 0;
+function fetchTiempo(url, opciones, ms){
+  const c = (typeof AbortController!=="undefined") ? new AbortController() : null;
+  const t = c ? setTimeout(()=>{ try{ c.abort(); }catch(e){} }, ms||6000) : null;
+  return fetch(url, Object.assign({}, opciones||{}, c ? {signal:c.signal} : {})).finally(()=>{ if(t) clearTimeout(t); });
+}
+const servidorEnPausa = ()=> Date.now() < SRV_FALLO_HASTA;
+const servidorFallo = ()=>{ SRV_FALLO_HASTA = Date.now() + 120000; };
 function claveDatos(){
   if(MODE==="editor") return buzonClavePublicar() || claveEnvio();
   if(esAdministrativo()) return claveAdmvo() || claveEnvio();
@@ -343,14 +353,14 @@ function claveDatos(){
 }
 async function fetchDatosServidor(){
   const url = ((state.buzon||{}).url||"").replace(/\/+$/,""), cl = claveDatos();
-  if(!url || !cl || DATOS_CLAVE_MALA) return null;
+  if(!url || !cl || DATOS_CLAVE_MALA || servidorEnPausa()) return null;
   try{
-    const r = await fetch(url+"/datos?clave="+encodeURIComponent(cl)+"&pid="+encodeURIComponent(miPid()||"")+"&t="+Date.now(), {cache:"no-store"});
+    const r = await fetchTiempo(url+"/datos?clave="+encodeURIComponent(cl)+"&pid="+encodeURIComponent(miPid()||"")+"&t="+Date.now(), {cache:"no-store"}, 5000);
     if(r.status===403){ DATOS_CLAVE_MALA = true; return null; }     // no insistir: cuenta como intento fallido
     if(!r.ok) return null;
     const d = await r.json().catch(()=>null);
     return (d && d.assignments) ? d : null;
-  }catch(e){ return null; }
+  }catch(e){ servidorFallo(); return null; }
 }
 async function fetchPublished(){
   const t = Date.now();
@@ -380,11 +390,11 @@ function baseLeer(){ try{ return JSON.parse(localStorage.getItem(KEY_BASE)||"nul
 // Lo publicado, recién leído: a través del servidor (al instante) o, si no, desde GitHub
 async function leerPublicadoFresco(){
   const b = state.buzon||{};
-  if(b.url && buzonClavePublicar()){
+  if(b.url && buzonClavePublicar() && !servidorEnPausa()){
     try{
-      const r = await fetch(b.url.replace(/\/+$/,"")+"/datos?clave="+encodeURIComponent(buzonClavePublicar())+"&t="+Date.now(), {cache:"no-store"});
+      const r = await fetchTiempo(b.url.replace(/\/+$/,"")+"/datos?clave="+encodeURIComponent(buzonClavePublicar())+"&t="+Date.now(), {cache:"no-store"}, 6000);
       if(r.ok){ const d = await r.json().catch(()=>null); if(d && d.assignments) return d; }
-    }catch(e){}
+    }catch(e){ servidorFallo(); }
   }
   try{ return await fetchPublished(); }catch(e){ return null; }
 }
@@ -1127,12 +1137,12 @@ function archivoUrls(mk){
 async function archivoLeer(mk){
   // v202: primero el servidor, con la clave de este dispositivo
   const url = ((state.buzon||{}).url||"").replace(/\/+$/,""), cl = claveDatos();
-  if(url && cl && !DATOS_CLAVE_MALA){
+  if(url && cl && !DATOS_CLAVE_MALA && !servidorEnPausa()){
     try{
-      const r = await fetch(url+"/archivo?mes="+encodeURIComponent(mk)+"&clave="+encodeURIComponent(cl)+"&t="+Date.now(), {cache:"no-store"});
+      const r = await fetchTiempo(url+"/archivo?mes="+encodeURIComponent(mk)+"&clave="+encodeURIComponent(cl)+"&t="+Date.now(), {cache:"no-store"}, 6000);
       if(r.status===403) DATOS_CLAVE_MALA = true;
       else if(r.ok){ const d = await r.json().catch(()=>null); if(d && d.ok && Object.prototype.hasOwnProperty.call(d, "datos")) return {ok:true, datos:(d.datos && typeof d.datos==="object") ? d.datos : null}; }
-    }catch(e){}
+    }catch(e){ servidorFallo(); }
   }
   let alguno404 = false;
   for(const u of archivoUrls(mk)){
@@ -1679,7 +1689,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v206";
+const APP_VERSION = "v207";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -6996,7 +7006,7 @@ async function repServidor(ruta, opciones){
   const b = state.buzon||{};
   if(!b.url) return {error:"El buzón no está configurado."};
   try{
-    const r = await fetch(b.url.replace(/\/+$/,"")+ruta, opciones||{cache:"no-store"});
+    const r = await fetchTiempo(b.url.replace(/\/+$/,"")+ruta, opciones||{cache:"no-store"}, 12000);
     const d = await r.json().catch(()=>null);
     if(!r.ok || !d || !d.ok) return {error:(d && d.error) ? d.error : "El servidor no ha respondido ("+r.status+")."};
     return d;
