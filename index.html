@@ -1679,7 +1679,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v205";
+const APP_VERSION = "v206";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -7994,6 +7994,51 @@ function renderNav(){
   document.getElementById("nav").innerHTML = navHTML;
 }
 
+// ------------------ Revisión antes de marcar un mes como oficial (v206) ------------------
+// No impide nada: enseña lo que falla en el mes y el coordinador decide.
+function revisionOficial(mo){
+  const year = state.year, mk = year+"-"+pad(mo+1), pref = "|"+mk+"-";
+  const URGS = ["URG","URGLV","URGF"];
+  const G = {}, orden = [];
+  const add = (titulo, nivel, it)=>{ if(!G[titulo]){ G[titulo] = {titulo, nivel, items:[]}; orden.push(titulo); } G[titulo].items.push(it); };
+  const generado = Object.keys(state.assignments).some(k=>k.indexOf(pref)>0 && URGS.indexOf((state.assignments[k]||{}).f)>=0 && !state.assignments[k].rep);
+  if(!generado) add("El mes no parece generado (no tiene guardias propias)", "grave", {dia:"", txt:"Genera el mes antes de marcarlo como oficial."});
+  let inc = []; try{ inc = incoherenciasMes(mo); }catch(e){}
+  const grupo = t => /^Día sin urgencia/.test(t) ? ["Días sin urgencia","grave"] : /^Urgencia doble/.test(t) ? ["Urgencias dobles","grave"] :
+    /^Tipo de guardia/.test(t) ? ["Tipo de guardia que no corresponde","grave"] : /^EXT/.test(t) ? ["Urgencias cubiertas por EXT","grave"] :
+    /^Hay \d+ consultas físicas/.test(t) ? ["Días por encima del tope de despachos","grave"] : /^Consulta repetida/.test(t) ? ["Consultas repetidas","grave"] :
+    /^Guardia en su fin de semana de custodia/.test(t) ? ["Guardias en fin de semana de custodia","aviso"] : /^Tráfico sin hora/.test(t) ? ["Tráficos sin hora","aviso"] :
+    /^Horas extra/.test(t) ? ["Horas extra en un día de ausencia","aviso"] : /^Consulta en /.test(t) ? ["Consultas en festivo o fin de semana","aviso"] : ["Otros avisos","aviso"];
+  inc.forEach(x=>{ const g = grupo(x.txt); add(g[0], g[1], x); });
+  // Solicitudes de ese mes que esperan tu respuesta
+  let pb = []; try{ pb = bandejaPendientes().filter(it=>it && it.req && mesRelevanteSolicitud(it.req)===mk); }catch(e){}
+  pb.forEach(it=>{ let t = "Solicitud"; try{ t = resumenSolicitud(it.req); }catch(e){} add("Solicitudes de este mes sin responder", "aviso", {dia:fechaRelevante(it.req)||"", txt:t}); });
+  // Cambios que administración aún no ha reajustado
+  cambiosEnEspera().filter(x=>x.mk===mk).forEach(x=>add("Cambios pendientes de reajustar por administración", "aviso", {dia:x.c.origenDia||"", txt:(x.c.phys||"")+" · "+(x.c.origenConsulta||"—")+" → "+(x.c.destinoConsulta||"—")+(x.c.destinoDia?" del "+fmtDate(x.c.destinoDia):"")}));
+  const grupos = orden.map(t=>G[t]).sort((a,b)=>(a.nivel==="grave"?0:1)-(b.nivel==="grave"?0:1));
+  return {mo, grupos, graves:grupos.filter(g=>g.nivel==="grave").reduce((n,g)=>n+g.items.length,0), total:grupos.reduce((n,g)=>n+g.items.length,0)};
+}
+function viewRevisionOficial(){
+  const r = revisionOficial(ui.revOficial.mo);
+  const mes = MONTHS[r.mo]+" "+state.year;
+  const explica = '<p class="muted" style="font-size:13px;margin-top:8px">Al marcarlo oficial se congelan las cifras del mes: los cambios posteriores (intercambios o ediciones tuyas) se seguirán viendo, pero no contarán en las estadísticas ni en el reparto de los meses siguientes. Y el equipo y administración empezarán a verlo.</p>';
+  let h = '<div class="overlay" data-action="close-modal"><div class="modal" data-stop="1" id="rev-oficial" style="max-width:560px">'+
+    '<div class="row between"><b style="font-size:17px">Antes de marcar '+esc(mes)+' como oficial</b><button class="icon" data-action="close-modal" style="font-size:16px">✕</button></div>';
+  if(!r.total){
+    h += '<p style="margin-top:10px;font-size:15px;color:var(--emerald-700)"><b>✓ No hay nada pendiente en este mes.</b></p>'+explica+
+      '<div class="row" style="margin-top:14px;gap:8px"><button class="btn primary" style="flex:1" data-action="revof-confirmar">Marcar como oficial</button><button class="btn" style="flex:1" data-action="close-modal">Cancelar</button></div>';
+  }else{
+    h += '<p style="margin-top:6px;font-size:14px">'+(r.graves ? '<b style="color:var(--rose-700)">'+r.graves+' problema'+(r.graves>1?'s':'')+' importante'+(r.graves>1?'s':'')+'</b>'+(r.total>r.graves?' y '+(r.total-r.graves)+' aviso'+(r.total-r.graves>1?'s':'')+' más':'') : r.total+' aviso'+(r.total>1?'s':'')+' a revisar')+'. Toca un día para ir a él.</p>'+
+      '<div style="margin-top:6px;max-height:52vh;overflow:auto">'+r.grupos.map(g=>
+        '<div class="revof-g" style="margin-top:8px;padding:8px 10px;border-radius:8px;border:1px solid '+(g.nivel==="grave"?"#fca5a5;background:#fef2f2":"#fcd34d;background:#fffbeb")+'">'+
+          '<b style="font-size:14px;color:'+(g.nivel==="grave"?"var(--rose-700)":"#92400e")+'">'+esc(g.titulo)+' ('+g.items.length+')</b>'+
+          g.items.slice(0,8).map(it=>'<div style="font-size:13px;padding:2px 0">'+(it.dia ? '<button class="btn" data-action="revof-dia" data-dia="'+esc(it.dia)+'" style="padding:1px 7px;font-size:12px;margin-right:6px">'+esc(repDia(it.dia))+'</button>' : '')+esc(it.txt)+'</div>').join("")+
+          (g.items.length>8 ? '<div class="tiny muted">y '+(g.items.length-8)+' más</div>' : '')+'</div>').join("")+'</div>'+explica+
+      '<div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap"><button class="btn primary" style="flex:1" data-action="close-modal">Revisar primero</button>'+
+        '<button class="btn" style="flex:1;border-color:#065f46;color:#065f46" data-action="revof-confirmar">Marcar como oficial igualmente</button></div>';
+  }
+  return h+'</div></div>';
+}
 // ------------------ Avisos de incoherencias (v173) ------------------
 // Repasa el mes que se está viendo y señala lo que no cuadra con las reglas.
 // Solo informa: no corrige ni bloquea nada. Lo ve únicamente el coordinador.
@@ -9194,6 +9239,7 @@ function renderModal(){
       '</div></div>';
     return;
   }
+  if(ui.revOficial){ root.innerHTML = viewRevisionOficial(); return; }      // v206
   if(ui.editCell){
     const {pid,date} = ui.editCell;
     const p = state.physicians.find(x=>x.id===pid)||{name:"",blocked:[]};
@@ -10384,7 +10430,7 @@ document.addEventListener("click", e=>{
     }
     return;
   }
-  if(act==="close-modal"){ if(stop && !el.closest(".modal")) return; ui.editCell=null; ui.dayDetail=null; ui.genModal=false; ui.genReport=null; ui.resetMonthModal=false; ui.reqModal=null; ui.reviewModal=null; ui.rotCell=null; ui.rotBlockDay=null; ui.avisoCopia=null; ui.tramosPid=null; renderModal(); return; }
+  if(act==="close-modal"){ if(stop && !el.closest(".modal")) return; ui.editCell=null; ui.revOficial=null; ui.dayDetail=null; ui.genModal=false; ui.genReport=null; ui.resetMonthModal=false; ui.reqModal=null; ui.reviewModal=null; ui.rotCell=null; ui.rotBlockDay=null; ui.avisoCopia=null; ui.tramosPid=null; renderModal(); return; }
   switch(act){
     case "cal-clave": {
       const v = window.prompt("Clave del calendario\n\nTe la facilita el coordinador. Solo se pide una vez en este dispositivo.");
@@ -11441,14 +11487,15 @@ document.addEventListener("click", e=>{
       }
       break;
     }
-    case "official-on": {
-      if(window.confirm("Marcar "+MONTHS[ui.month]+" "+state.year+" como CUADRANTE OFICIAL.\n\n"+
-        "Se congelan las cifras de este mes: a partir de ahora, los cambios que se hagan "+
-        "(intercambios entre compañeros o ediciones tuyas) seguirán viéndose en el cuadrante, "+
-        "pero NO contarán en las estadísticas ni en el reparto de los meses siguientes.\n\n¿Continuar?")){
-        setOfficial(ui.month, true); setSave("🔒 "+MONTHS[ui.month]+" marcado como oficial"); render();
-      }
-      break;
+    case "official-on": { ui.revOficial = {mo:ui.month}; renderModal(); break; }        // v206: revisión antes de oficializar
+    case "revof-confirmar": {
+      const mo = ui.revOficial ? ui.revOficial.mo : ui.month; ui.revOficial = null;
+      setOfficial(mo, true); setSave("🔒 "+MONTHS[mo]+" marcado como oficial"); renderModal(); render(); break;
+    }
+    case "revof-dia": {
+      const dia = el.dataset.dia; ui.revOficial = null;
+      if(/^\d{4}-\d{2}-\d{2}$/.test(dia)){ const pr = dia.split("-").map(Number); state.year = pr[0]; ui.month = pr[1]-1; ui.tab = "cuadrante"; ui.dayDetail = dia; render(); }
+      renderModal(); break;
     }
     case "official-off": {
       if(window.confirm("Reabrir "+MONTHS[ui.month]+" "+state.year+".\n\n"+
