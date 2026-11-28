@@ -1691,7 +1691,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v208";
+const APP_VERSION = "v209";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -8010,6 +8010,56 @@ function renderNav(){
   document.getElementById("nav").innerHTML = navHTML;
 }
 
+// ------------------ Revisión antes de generar el mes (v209) ------------------
+// Lo que conviene resolver antes de pulsar «Generar». No bloquea nada.
+function revisionGenerar(mo){
+  const year = state.year, mk = year+"-"+pad(mo+1);
+  const out = [];
+  const add = (nivel, titulo, lineas)=>out.push({nivel, titulo, lineas:lineas||[]});
+  if(isOfficial(mo)) add("grave", "El mes ya es oficial", ["Regenerarlo cambia lo que ya ven el equipo y administración."]);
+  if(cerradoAdmvoPorClave(mk)) add("aviso", "El mes está cerrado para administrativos", ["Al generar no recibirán aviso de cada cambio."]);
+  // Custodia de hijos sin marcar
+  if(CUST.listaEstado==="ok"){
+    const c = CUST.meses[custRep(year, mo)];
+    const quien = state.physicians.filter(p=>CUST.lista[p.id]);
+    if(quien.length && c && c.estado==="ok"){ const faltan = quien.filter(p=>!c.porPid[p.id]); if(faltan.length) add("aviso", "Custodia de hijos sin marcar ("+faltan.length+")", [faltan.map(p=>p.name).join(", ")+". Puedes recordárselo en Peticiones → Custodia."]); }
+    else if(quien.length && (!c || c.estado==="cargando")) add("info", "Leyendo las peticiones de custodia…", []);
+  }
+  // Solicitudes de ese mes en la bandeja y en el buzón
+  let pb = []; try{ pb = bandejaPendientes().filter(it=>it && it.req && mesRelevanteSolicitud(it.req)===mk); }catch(e){}
+  const resumen = it=>{ try{ return resumenSolicitud(it.req); }catch(e){ return "Solicitud"; } };
+  const ausencias = pb.filter(it=>["libre","permiso"].indexOf(it.req.type)>=0), otras = pb.filter(it=>["libre","permiso"].indexOf(it.req.type)<0);
+  if(ausencias.length) add("grave", "No disponibilidades o permisos sin aprobar ("+ausencias.length+")", ausencias.slice(0,6).map(resumen).concat(ausencias.length>6?["y "+(ausencias.length-6)+" más"]:[]));
+  if(otras.length) add("aviso", "Otras solicitudes de este mes sin responder ("+otras.length+")", otras.slice(0,4).map(resumen).concat(otras.length>4?["y "+(otras.length-4)+" más"]:[]));
+  if(PEND.buzon && PEND.buzon.n) add("aviso", PEND.buzon.n+" solicitud"+(PEND.buzon.n>1?"es":"")+" en el buzón sin recibir", ["Recíbelas en Solicitudes o en Pendientes antes de generar."]);
+  // Días complicados: nadie para la guardia o pocos adjuntos
+  const dim = new Date(year, mo+1, 0).getDate(), hm = holidayMap(), minM = state.settings.minMorning || 7;
+  const sinGuardia = [], pocos = [];
+  for(let d=1; d<=dim; d++){
+    const k = keyOf(year, mo, d), dow = new Date(year, mo, d).getDay(), noLab = dow===0 || dow===6 || !!hm[k];
+    const presentes = state.physicians.filter(p=>{ const a = state.assignments[p.id+"|"+k]; return !(a && a.f && absInfo(a.f)) && !esDiaLibre(p.id, k) && !(bloqueaM(p, dow, k) && bloqueaT(p, dow, k)); });
+    const yaGuardia = (extCelda(k)||{}).f || state.physicians.some(p=>{ const a = state.assignments[p.id+"|"+k]; return a && a.rep && ["URG","URGLV","URGF"].indexOf(a.f)>=0; });
+    if(!yaGuardia && !presentes.some(p=>!(noLab ? p.noUrgf : p.noUrg) && !bloqueaGuardia(p, dow, k))) sinGuardia.push(k);
+    if(!noLab && presentes.length < minM) pocos.push(k+" ("+presentes.length+")");
+  }
+  if(sinGuardia.length) add("grave", "Días sin nadie disponible para la guardia ("+sinGuardia.length+")", [sinGuardia.map(repDia).join(" · ")]);
+  if(pocos.length) add("aviso", "Días laborables con menos de "+minM+" adjuntos disponibles ("+pocos.length+")", [pocos.map(x=>repDia(x.slice(0,10))+x.slice(10)).join(" · ")]);
+  // Información
+  let nRep = 0; Object.keys(state.assignments).forEach(k=>{ const a = state.assignments[k]; if(a && a.rep && k.indexOf("|"+mk+"-")>0) nRep++; });
+  if(nRep) add("info", nRep+" guardia"+(nRep>1?"s":"")+" ya fijada"+(nRep>1?"s":"")+" por los repartos", ["El generador no las toca."]);
+  try{ if(extMesActivo(year, mo)) add("info", "EXT activa este mes", ["Urgencias cubre las guardias de su ciclo y una URGF de fin de semana."]); }catch(e){}
+  const ord = {grave:0, aviso:1, info:2};
+  return out.sort((a,b)=>ord[a.nivel]-ord[b.nivel]);
+}
+function viewRevisionGenerar(){
+  const l = revisionGenerar(ui.month);
+  const col = {grave:["#fca5a5","#fef2f2","var(--rose-700)"], aviso:["#fcd34d","#fffbeb","#92400e"], info:["var(--slate-200)","var(--slate-50)","var(--slate-600)"]};
+  const pend = l.filter(x=>x.nivel!=="info");
+  return '<div id="rev-generar" style="margin-top:12px"><b style="font-size:14px">Antes de generar</b>'+
+    (pend.length ? '' : '<p style="font-size:13px;margin-top:4px;color:var(--emerald-700)">✓ No hay nada pendiente para este mes.</p>')+
+    '<div style="max-height:36vh;overflow:auto">'+l.map(x=>'<div style="margin-top:6px;padding:6px 9px;border-radius:8px;border:1px solid '+col[x.nivel][0]+';background:'+col[x.nivel][1]+'">'+
+      '<b style="font-size:13px;color:'+col[x.nivel][2]+'">'+esc(x.titulo)+'</b>'+x.lineas.map(t=>'<div style="font-size:12px;margin-top:2px">'+esc(t)+'</div>').join("")+'</div>').join("")+'</div></div>';
+}
 // ------------------ Revisión antes de marcar un mes como oficial (v206) ------------------
 // No impide nada: enseña lo que falla en el mes y el coordinador decide.
 function revisionOficial(mo){
@@ -9457,6 +9507,7 @@ function renderModal(){
           return '<p class="tiny" style="margin-top:10px;color:'+(e==="error"?'var(--rose-700)':'#6d28d9')+'">'+
             (e==="ok" ? 'Custodia de hijos: peticiones leídas ('+Object.keys(custDiasGen(state.year, ui.month)).length+' adjunto(s) con fin de semana marcado).' :
              e==="cargando" ? 'Custodia de hijos: leyendo peticiones…' : '⚠ Custodia de hijos: no se han podido leer las peticiones.')+'</p>'; })()+
+        viewRevisionGenerar()+          // v209
         '<div class="row" style="margin-top:14px"><button class="btn primary" style="flex:1" data-action="gen-run">Generar</button>'+
         '<button class="btn" data-action="close-modal">Cancelar</button></div>'+
         '</div></div>';
