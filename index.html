@@ -707,6 +707,8 @@ let state = {
   guardiaRot: {},
   // Leyenda editable: a quién corresponde cada Rn
   rotantesLeyenda: {R1:"",R2:"",R3:"",R4:"",R5:""},
+  // v210: cambios de residente en una plaza (siempre a día 1): [{rc, desde:"AAAA-MM", nombre, anterior, at}]
+  rotCambios: [],
   // Días en los que NO se asignan residentes (sesiones, congresos, docencia…)
   rotBloqueados: {},
   // Hora de comienzo de las consultas de Tráfico: clave "pid|fecha|slot" → "09:30"
@@ -1329,7 +1331,7 @@ function loadState(){
       state.cambiosAdm = d.cambiosAdm||{};
       state.avisosTrafico = Array.isArray(d.avisosTrafico) ? d.avisosTrafico : [];
       state.buzon = Object.assign({url:"",claveEnvio:"",claveCalendario:""}, d.buzon||{});
-      state.rotantesLeyenda = Object.assign({R1:"",R2:"",R3:"",R4:"",R5:""}, d.rotantesLeyenda||{});
+      state.rotantesLeyenda = Object.assign({R1:"",R2:"",R3:"",R4:"",R5:""}, d.rotantesLeyenda||{}); state.rotCambios = Array.isArray(d.rotCambios) ? d.rotCambios : []; state.rotCambios = Array.isArray(d.rotCambios) ? d.rotCambios : [];
       state.holidays = d.holidays||DEFAULT_HOLIDAYS.slice();
       state.settings = Object.assign(DEFAULT_SETTINGS(), d.settings||{});
       if(!d.settings || (d.settings.v||0) < 3){
@@ -1691,7 +1693,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v209";
+const APP_VERSION = "v210";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -4030,7 +4032,7 @@ function colorGuardia(t){
   return t==="puerta" ? "var(--teal-700)" : (t==="observacion" ? "#7c3aed" : "#b45309");
 }
 // ¿La mañana es obligatoria? En puerta y en observación, sí.
-function mananaObligatoria(t){ return t==="puerta" || t==="observacion"; }
+function mananaObligatoria(t){ return t==="puerta" || t==="observacion" || t==="fuera"; }      // v210: también fuera
 function residenteDeGuardia(dkey, rc){ return !!guardiaRotDe(rc, dkey); }
 function esGuardiaPuerta(rc, dkey){ return tipoGuardia(rc, dkey) === "puerta"; }
 // Residentes de guardia un día concreto
@@ -4051,11 +4053,56 @@ function adjuntoDeGuardia(dkey){
 }
 // El día siguiente a una guardia es saliente: no se trabaja y no computa.
 // Las guardias de viernes no generan saliente (el sábado no se trabaja).
+function viewRotCambio(){
+  const c = ui.rotCambio, est = 'width:100%;padding:8px;border:1px solid var(--slate-300);border-radius:8px;margin-top:4px';
+  const h0 = new Date(); const meses = []; for(let i=-2;i<=12;i++){ const d = new Date(h0.getFullYear(), h0.getMonth()+i, 1); meses.push(d.getFullYear()+"-"+pad(d.getMonth()+1)); }
+  const mesTxt = mk=>{ const p = mk.split("-").map(Number); return "1 de "+MONTHS[p[1]-1].toLowerCase()+" de "+p[0]; };
+  const hist = (state.rotCambios||[]).slice().sort((a,b)=>(a.rc+a.desde).localeCompare(b.rc+b.desde));
+  return '<div class="overlay" data-action="close-modal"><div class="modal" data-stop="1" id="rot-cambio">'+
+    '<div class="row between"><b style="font-size:17px">Cambio de residente</b><button class="icon" data-action="close-modal" style="font-size:16px">✕</button></div>'+
+    '<p class="muted" style="font-size:13px;margin-top:6px">Quién entra en una plaza a partir de un mes (siempre el día 1). La guardia del último día del residente que se va no le deja saliente al que entra, y cada mes muestra el nombre de quien estaba.</p>'+
+    '<p class="tiny" style="margin-top:10px">Plaza</p><select id="rc-plaza" style="'+est+'">'+ROT_CODES.map(rc=>'<option value="'+rc+'"'+(c.rc===rc?' selected':'')+'>'+rc+(nomRes(rc, c.desde)?' · ahora '+esc(nomRes(rc, c.desde)):'')+'</option>').join("")+'</select>'+
+    '<p class="tiny" style="margin-top:10px">Entra el</p><select id="rc-desde" style="'+est+'">'+meses.map(mk=>'<option value="'+mk+'"'+(c.desde===mk?' selected':'')+'>'+mesTxt(mk)+'</option>').join("")+'</select>'+
+    '<p class="tiny" style="margin-top:10px">Nombre del residente que entra</p><input type="text" id="rc-nombre" value="'+esc(c.nombre||"")+'" placeholder="Nombre" style="'+est+'">'+
+    (c.msg ? '<div class="warnbox" style="margin-top:8px">'+esc(c.msg)+'</div>' : '')+
+    '<div class="row" style="margin-top:12px;gap:8px"><button class="btn primary" style="flex:1" data-action="rot-cambio-guardar">Guardar el cambio</button><button class="btn" data-action="close-modal">Cerrar</button></div>'+
+    (hist.length ? '<div style="margin-top:14px"><b style="font-size:14px">Cambios anotados</b>'+hist.map(x=>'<div class="row between" style="align-items:center;padding:5px 0;border-bottom:1px solid var(--slate-100);font-size:13px">'+
+      '<span><b>'+x.rc+'</b> · desde el '+esc(mesTxt(x.desde))+': <b>'+esc(x.nombre)+'</b>'+(x.anterior?' <span class="muted">(antes '+esc(x.anterior)+')</span>':'')+'</span>'+
+      '<button class="btn" data-action="rot-cambio-quitar" data-rc="'+x.rc+'" data-desde="'+x.desde+'" style="padding:2px 8px;font-size:12px">Quitar</button></div>').join("")+'</div>' : '')+
+    '</div></div>';
+}
+// ---- v210: cambio de residente en una plaza (R1…R5), siempre a primero de mes ----
+// Cada plaza puede ir cambiando de persona. El nombre de cada mes sale de rotCambios; la guardia
+// del último día del residente que se va no deja saliente al que entra.
+function rotCambiosDe(rc){ return (state.rotCambios||[]).filter(c=>c && c.rc===rc).sort((a,b)=>String(a.desde).localeCompare(String(b.desde))); }
+function nomRes(rc, ref){
+  const mk = String(ref || (state.year+"-"+pad(ui.month+1))).slice(0,7);
+  const l = rotCambiosDe(rc);
+  const antes = l.filter(c=>c.desde<=mk);
+  if(antes.length) return antes[antes.length-1].nombre || "";
+  if(l.length) return l[0].anterior || "";
+  return ((state.rotantesLeyenda||{})[rc]||"");
+}
+function cambioResidenteEn(rc, mk){ return rotCambiosDe(rc).some(c=>c.desde===mk); }
+function rotCambioAnadir(rc, desde, nombre){
+  if(ROT_CODES.indexOf(rc)<0 || !/^\d{4}-\d{2}$/.test(desde) || !String(nombre||"").trim()) return "Elige la plaza, el mes y el nombre.";
+  const pr = desde.split("-").map(Number); const ant = new Date(pr[0], pr[1]-2, 1);
+  const anterior = nomRes(rc, ant.getFullYear()+"-"+pad(ant.getMonth()+1));
+  state.rotCambios = (state.rotCambios||[]).filter(c=>!(c.rc===rc && c.desde===desde)).concat([{rc, desde, nombre:String(nombre).trim(), anterior, at:new Date().toISOString()}]);
+  rotCambiosAlDia(); save(); return null;
+}
+// El nombre de Ajustes es el del residente que está AHORA en la plaza
+function rotCambiosAlDia(){
+  const h = new Date(), mk = h.getFullYear()+"-"+pad(h.getMonth()+1);
+  state.rotantesLeyenda = state.rotantesLeyenda || {};
+  ROT_CODES.forEach(rc=>{ const l = rotCambiosDe(rc).filter(c=>c.desde<=mk); if(l.length) state.rotantesLeyenda[rc] = l[l.length-1].nombre; });
+}
 function esSaliente(rc, dkey){
   const dt = new Date(dkey);
   const ant = new Date(dt); ant.setDate(dt.getDate()-1);
   const kAnt = keyOf(ant.getFullYear(), ant.getMonth(), ant.getDate());
   if(ant.getDay()===5) return false;              // guardia de viernes: sin saliente
+  if(kAnt.slice(0,7)!==dkey.slice(0,7) && cambioResidenteEn(rc, dkey.slice(0,7))) return false;   // v210: la guardia era del residente anterior
   return !!guardiaRotDe(rc, kAnt);
 }
 // Limpia restos del formato antiguo (guardias marcadas sobre el adjunto)
@@ -4100,6 +4147,10 @@ function guardiasDelMes(){
   return out;
 }
 // Objetivo mensual del residente: 70% de los días laborables
+// v210 (normas de Javier): cada residente tiene que venir los laborables menos sus días bloqueados
+// (salientes, no disponibles y libre disposición), y nunca menos del 70 % de los laborables.
+function diasDisponiblesRes(rc){ return monthDays().filter(d=>d.dow!==0 && d.dow!==6 && !d.holiday && !esSaliente(rc, d.key) && !rotResBloqueado(d.key, rc)).length; }
+function objetivoRes(rc){ return Math.max(objetivoRotante().objetivo, diasDisponiblesRes(rc)); }
 function objetivoRotante(){
   const lab = monthDays().filter(d=>d.dow!==0 && d.dow!==6 && !d.holiday).length;
   return {laborables: lab, objetivo: Math.round(lab*0.7)};
@@ -4133,13 +4184,13 @@ function viewGuardiasPuerta(){
     '<b>De puerta</b>: tarde en nuestras urgencias con el adjunto de guardia. '+
     '<b>En observación</b>: tarde en observación, no va a urgencias, así que el adjunto se queda sin residente. '+
     '<b>Fuera del servicio</b>: guardia fuera; esa tarde no pasa consulta. '+
-    'En puerta y observación la mañana se le asigna siempre. En los tres casos el día siguiente es saliente y la tarde no computa.</p>'+
+    'En los tres casos la mañana se le asigna siempre (consulta o, si no hay, urgencias) y el día siguiente es saliente. La tarde no computa: en puerta la pasa en consulta si hay alguna libre o en urgencias con el adjunto de guardia; en observación y fuera nunca en consulta.</p>'+
     '<p class="tiny muted" style="margin-top:6px">Las guardias de fin de semana no se marcan aquí: pon el lunes como día de no disponibilidad.</p>';
 
   // Selector de residente
   h += '<div class="seg" style="margin-top:12px;flex-wrap:wrap">'+
     residentes.map(rc=>'<button class="'+(sel===rc?"on":"")+'" data-action="rot-guardia-res" data-rc="'+rc+'">'+
-      esc((state.rotantesLeyenda||{})[rc]||rc)+'</button>').join("")+
+      esc(nomRes(rc)||rc)+'</button>').join("")+
     '</div>';
 
   const mias = dias.filter(d=>tipoGuardia(sel, d.key));
@@ -4180,9 +4231,9 @@ function viewGuardiasPuerta(){
             ';color:#fff;padding:2px 8px;border-radius:999px">'+etiquetaGuardia(t)+'</span></div>'+
         '</div>'+
         '<p class="tiny muted" style="margin-top:4px">'+
-          (t==="puerta" ? 'Mañana en consulta · tarde en urgencias con '+(adj?esc(adj.name):'el adjunto de guardia')+' · no computa'
-           : t==="observacion" ? 'Mañana en consulta · tarde en observación, no va a urgencias · no computa'
-           : 'Tarde bloqueada · no computa')+
+          (t==="puerta" ? 'Mañana en consulta · tarde en consulta si hay alguna libre o en urgencias con '+(adj?esc(adj.name):'el adjunto de guardia')+' · la tarde no computa'
+           : t==="observacion" ? 'Mañana en consulta · tarde en observación, no va a urgencias · la tarde no computa'
+           : 'Mañana en consulta · tarde fuera del servicio · la tarde no computa')+
           (sal ? ' · saliente el '+fmtDate(keyOf(sig.getFullYear(),sig.getMonth(),sig.getDate())).slice(0,5)
                : ' · viernes: sin saliente')+
         '</p></div>';
@@ -4222,7 +4273,7 @@ function viewRotantePorResidente(){
 
   h += '<div class="printhead">Residentes rotantes · '+MONTHS[ui.month]+' '+state.year+'</div>';
   residentes.forEach(rc=>{
-    const nombre = (state.rotantesLeyenda||{})[rc]||rc;
+    const nombre = nomRes(rc)||rc;
     const ag = agendaRotante(rc);
     const t = turnosRotante(rc);
     const cumple = t >= objetivo;
@@ -4287,7 +4338,8 @@ function generateRotantes(){
   const porReparto = (lista)=> lista.slice().sort((a,b)=>
     (ratio(a.id) - ratio(b.id)) || (ofrece[b.id] - ofrece[a.id]) || (Math.random()-0.5));
 
-  const {objetivo} = objetivoRotante();
+  const {objetivo} = objetivoRotante();                    // mínimo: 70 % de los laborables
+  const meta = {}; residentes.forEach(r=>meta[r]=objetivoRes(r));   // v210: laborables − bloqueados, nunca menos del mínimo
   const turnos = {}; residentes.forEach(r=>turnos[r]=0);   // turnos que COMPUTAN
   const plazas = {}; residentes.forEach(r=>plazas[r]=0);   // asignaciones totales
   let asignadas = 0;
@@ -4295,7 +4347,7 @@ function generateRotantes(){
   const libre = (r, dkey, slot)=>{
     if(rotResBloqueado(dkey, r)) return false;        // no disponibilidad
     if(esSaliente(r, dkey)) return false;             // saliente de guardia
-    // La tarde del día de guardia no admite consulta (de puerta o no)
+    // La tarde del día de guardia no admite consulta que compute (la de puerta se coloca aparte y no computa)
     if(slot==="t" && guardiaRotDe(r, dkey)) return false;
     // Un residente no puede estar en dos sitios en el mismo turno.
     // Se miran TODOS los facultativos, incluidos los que no admiten residentes,
@@ -4314,9 +4366,18 @@ function generateRotantes(){
 
   // ---------- Guardias de puerta: tarde en urgencias con el adjunto de guardia ----------
   // Ocupa al residente y NO computa turno. La mañana queda libre para consulta.
+  // v210: si ese día hay una tarde de consulta libre, la pasa en consulta; si no, en urgencias. En ningún caso computa.
   days.forEach(d=>{
     guardiasDelDia(d.key).forEach(g=>{
       if(!residentes.includes(g.rc) || g.tipo !== "puerta") return;
+      if(rotResBloqueado(d.key, g.rc) || esSaliente(g.rc, d.key)) return;
+      if(state.physicians.some(p=>state.rotantes[rotKey(p.id, d.key, "t")]===g.rc)) return;
+      const enConsulta = porReparto(adjuntos).some(p=>{
+        const a = state.assignments[p.id+"|"+d.key];
+        if(!a || a.f || !RES_TARDE(a.t) || state.rotantes[rotKey(p.id, d.key, "t")]) return false;
+        colocar(p.id, d.key, "t", g.rc, false); return true;
+      });
+      if(enConsulta) return;
       const adj = adjuntoDeGuardia(d.key);
       if(!adj) return;
       state.rotantes[rotKey(adj.id, d.key, "t")] = g.rc;
@@ -4354,38 +4415,41 @@ function generateRotantes(){
   });
 
   // ---------- 1ª pasada: consultas de alta resolución ----------
-  // Primero TODAS las mañanas del mes
+  // v210 (decisión de Javier): el 70 % es un MÍNIMO. Cada residente va de mañana TODOS sus días
+  // disponibles (laborables sin saliente ni libre disposición) mientras haya consulta para él.
   days.forEach(d=>{
     porReparto(adjuntos).forEach(p=>{
       const a = state.assignments[p.id+"|"+d.key];
       if(!a || a.f || !RES_MANANA(a.m)) return;
-      const cand = porCarga(residentes.filter(r=>libre(r,d.key,"m") && turnos[r] < objetivo));
+      if(state.rotantes[rotKey(p.id, d.key, "m")]) return;      // v210: ya ocupada (p. ej. la mañana obligatoria de puerta): no se pisa
+      const cand = porCarga(residentes.filter(r=>libre(r,d.key,"m")));
       if(cand.length) colocar(p.id, d.key, "m", cand[0], true);
     });
   });
-  // Y solo después las tardes, prefiriendo a quien ya tiene esa mañana
-  days.forEach(d=>{
-    porReparto(adjuntos).forEach(p=>{
-      const a = state.assignments[p.id+"|"+d.key];
-      if(!a || a.f || !RES_TARDE(a.t)) return;
-      let cand = porCarga(residentes.filter(r=>libre(r,d.key,"t") && turnos[r] < objetivo && tieneManana(r,d.key)));
-      if(!cand.length) cand = porCarga(residentes.filter(r=>libre(r,d.key,"t") && turnos[r] < objetivo));
-      if(cand.length) colocar(p.id, d.key, "t", cand[0], true);
-    });
-  });
-
   // ---------- 2ª pasada: mañana con el adjunto de urgencias ----------
   days.forEach(d=>{
     const adj = adjuntoDeGuardia(d.key);
     if(!adj || !adjuntos.some(p=>p.id===adj.id)) return;
     if(!state.rotantes[rotKey(adj.id, d.key, "m")]){
-      const cand = porCarga(residentes.filter(r=>libre(r,d.key,"m") && turnos[r] < objetivo));
+      const cand = porCarga(residentes.filter(r=>libre(r,d.key,"m")));          // v210: mañanas sin tope
       if(cand.length) colocar(adj.id, d.key, "m", cand[0], true);
     }
   });
 
+  // v210: las tardes, DESPUÉS de todas las mañanas (también las de urgencias), solo para quien no llega al mínimo con las mañanas, prefiriendo a quien ya tiene esa mañana
+  days.forEach(d=>{
+    porReparto(adjuntos).forEach(p=>{
+      const a = state.assignments[p.id+"|"+d.key];
+      if(!a || a.f || !RES_TARDE(a.t)) return;
+      if(state.rotantes[rotKey(p.id, d.key, "t")]) return;      // v210: ya ocupada (p. ej. la tarde de puerta en consulta)
+      let cand = porCarga(residentes.filter(r=>libre(r,d.key,"t") && turnos[r] < meta[r] && tieneManana(r,d.key)));
+      if(!cand.length) cand = porCarga(residentes.filter(r=>libre(r,d.key,"t") && turnos[r] < meta[r]));
+      if(cand.length) colocar(p.id, d.key, "t", cand[0], true);
+    });
+  });
+
   // ---------- 3ª pasada: relleno en consultas, admitiendo tarde sin mañana ----------
-  const faltan = ()=> residentes.filter(r=>turnos[r] < objetivo);
+  const faltan = ()=> residentes.filter(r=>turnos[r] < meta[r]);
   if(faltan().length){
     // Se agotan todas las mañanas del mes antes de tocar ninguna tarde
     ["m","t"].forEach(slot=>{
@@ -4403,17 +4467,18 @@ function generateRotantes(){
     });
   }
 
-  // ---------- 4ª pasada: ÚLTIMO recurso, tarde en urgencias ----------
+  // ---------- 4ª pasada: ÚLTIMO recurso, tarde en urgencias (solo para llegar al mínimo del 70 %) ----------
+  const faltanMin = ()=> residentes.filter(r=>turnos[r] < objetivo);
   // Solo si ese día ningún residente está de puerta: entonces el adjunto de
   // urgencias queda libre para llevar residente por la tarde, y sí computa.
-  if(faltan().length){
+  if(faltanMin().length){
     days.forEach(d=>{
-      if(!faltan().length) return;
+      if(!faltanMin().length) return;
       if(hayPuerta(d.key)) return;                    // la plaza la ocupa el de puerta
       const adj = adjuntoDeGuardia(d.key);
       if(!adj || !adjuntos.some(p=>p.id===adj.id)) return;
       if(state.rotantes[rotKey(adj.id, d.key, "t")]) return;
-      const cand = porCarga(faltan().filter(r=>libre(r,d.key,"t")));
+      const cand = porCarga(faltanMin().filter(r=>libre(r,d.key,"t")));
       if(cand.length) colocar(adj.id, d.key, "t", cand[0], true);
     });
   }
@@ -4423,7 +4488,7 @@ function generateRotantes(){
   // salientes…). Aquí se recalcula con la misma función que muestra la aplicación
   // y se rellenan los huecos que queden, hasta agotar plazas o alcanzar el objetivo.
   for(let vuelta = 0; vuelta < 6; vuelta++){
-    const faltanReal = residentes.filter(rc => turnosRotante(rc) < objetivo);
+    const faltanReal = residentes.filter(rc => turnosRotante(rc) < meta[rc]);
     if(!faltanReal.length) break;
     let algo = false;
     // También aquí: primero todas las mañanas, luego las tardes
@@ -4436,7 +4501,7 @@ function generateRotantes(){
           if(!hueco || state.rotantes[rotKey(p.id, d.key, slot)]) return;
           // Se recalcula en cada hueco: quien menos turnos reales lleve
           const cand = residentes
-            .filter(rc => turnosRotante(rc) < objetivo && libre(rc, d.key, slot))
+            .filter(rc => turnosRotante(rc) < meta[rc] && libre(rc, d.key, slot))
             .sort((x,y)=> turnosRotante(x) - turnosRotante(y));
           if(!cand.length) return;
           colocar(p.id, d.key, slot, cand[0], true);
@@ -4480,8 +4545,8 @@ function generateRotantes(){
     pct: ofrece[p.id] ? Math.round(recibidos[p.id]/ofrece[p.id]*100) : null
   })).filter(x=>x.ofrece>0).sort((a,b)=>b.pct-a.pct);
   const resumen = residentes.map(r=>({
-    rc: r, nombre: (state.rotantesLeyenda||{})[r]||r,
-    turnos: turnos[r], plazas: plazas[r], objetivo, cumple: turnos[r] >= objetivo
+    rc: r, nombre: nomRes(r)||r,
+    turnos: turnos[r], plazas: plazas[r], objetivo, meta: meta[r], cumple: turnos[r] >= meta[r]
   }));
   return {asignadas, borradas, objetivo, resumen, residentes, repartoAdj,
           puertaSinManana: sinManana};
@@ -4494,7 +4559,7 @@ function turnosRotante(rc){
     state.physicians.forEach(p=>{
       ["m","t"].forEach(slot=>{
         if(state.rotantes[rotKey(p.id, d.key, slot)] !== rc) return;
-        if(slot==="t" && guardiaRotDe(rc, d.key)) return;   // tarde de guardia: no computa
+        if(slot==="t" && guardiaRotDe(rc, d.key)) return;   // tarde de guardia (también la de puerta en consulta): no computa
         if(esSaliente(rc, d.key)) return;                   // saliente
         n++;
       });
@@ -4517,8 +4582,8 @@ function agendaRotante(rc){
         out.push({
           key: d.key, dow: d.dow, slot,
           adjunto: p.name,
-          consulta: puerta ? "Urgencias (puerta)" : (guardia ? "Urgencias" : (a[slot]||"—")),
-          computa: !puerta
+          consulta: puerta ? (guardia ? "Urgencias (puerta)" : (a[slot]||"—")+" (tarde de puerta)") : (guardia ? "Urgencias" : (a[slot]||"—")),
+          computa: !(slot==="t" && suGuardia)
         });
       });
     });
@@ -5079,6 +5144,7 @@ function viewRotantes(){
         ? '<span class="row" style="gap:6px;flex-wrap:wrap">'+
           '<button class="btn'+(ui.rotBlockMode?" primary":"")+'" data-action="rot-blockmode">'+(ui.rotBlockMode?"✓ Marcando ausencias":"Ausencias de residentes")+'</button>'+
           '<button class="btn primary" data-action="rot-gen">Asignar residentes</button>'+
+          '<button class="btn" data-action="rot-cambio-open">Cambio de residente</button>'+
           '<button class="btn" data-action="rot-print">Imprimir</button>'+
           '<button class="btn danger" data-action="rot-clear">Vaciar mes</button></span>'
         : '<span class="row" style="gap:6px"><button class="btn" data-action="rot-print">Imprimir</button></span>')+
@@ -5097,7 +5163,7 @@ function viewRotantes(){
       '<h2>Residentes del mes</h2>'+
       '<button class="btn" data-action="go-ajustes" style="padding:5px 10px;font-size:13px">Editar nombres</button></div>'+
       (hay.length
-        ? '<div style="margin-top:6px">'+hay.map(rc=>'<div style="padding:4px 0;font-size:14px"><span class="rotbadge" style="position:static;padding:2px 5px;font-size:11px">'+rc+'</span> '+esc(state.rotantesLeyenda[rc])+'</div>').join("")+'</div>'
+        ? '<div style="margin-top:6px">'+hay.map(rc=>'<div style="padding:4px 0;font-size:14px"><span class="rotbadge" style="position:static;padding:2px 5px;font-size:11px">'+rc+'</span> '+esc(nomRes(rc))+'</div>').join("")+'</div>'
         : '<p class="muted" style="margin-top:6px;font-size:13px">Aún no hay nombres. Añádelos en Ajustes → Residentes rotantes.</p>')+
       '</div>';
   }
@@ -9110,18 +9176,19 @@ function viewAjustes(){
     const {laborables, objetivo} = objetivoRotante();
     html += '<div class="card" style="margin-top:10px"><div class="row between" style="align-items:center;gap:8px;flex-wrap:wrap">'+
       '<h2 style="margin:0">Reparto de turnos</h2>'+
-      '<span class="tiny muted">objetivo: 70% de '+laborables+' laborables = <b>'+objetivo+' turnos</b></span></div>'+
+      '<span class="tiny muted">mínimo: 70% de '+laborables+' laborables = <b>'+objetivo+' turnos</b></span></div>'+
       '<div style="overflow-x:auto;margin-top:8px"><table class="stats" style="min-width:420px"><thead><tr>'+
-      '<th style="text-align:left">Residente</th><th>Turnos</th><th>Objetivo</th><th>Diferencia</th></tr></thead><tbody>';
+      '<th style="text-align:left">Residente</th><th>Turnos</th><th>Días disponibles</th><th>Tiene que venir</th><th>Diferencia</th></tr></thead><tbody>';
     residentes.forEach(rc=>{
       const t = turnosRotante(rc);
-      const dif = t - objetivo;
-      html += '<tr><td style="text-align:left"><b>'+esc((state.rotantesLeyenda||{})[rc]||rc)+'</b> <span class="muted">('+rc+')</span></td>'+
-        '<td><b>'+t+'</b></td><td>'+objetivo+'</td>'+
+      const disp = diasDisponiblesRes(rc), meta = Math.max(objetivo, disp);      // v210
+      const dif = t - meta;
+      html += '<tr><td style="text-align:left"><b>'+esc(nomRes(rc)||rc)+'</b> <span class="muted">('+rc+')</span></td>'+
+        '<td><b>'+t+'</b></td><td>'+disp+'</td><td>'+meta+'</td>'+
         '<td style="color:'+(dif>=0?'var(--emerald-700)':'#b45309')+';font-weight:700">'+(dif>=0?'+':'')+dif+'</td></tr>';
     });
     html += '</tbody></table></div>'+
-      '<p class="tiny muted" style="margin-top:6px">Las tardes de guardia de puerta no computan turno.</p></div>';
+      '<p class="tiny muted" style="margin-top:6px">Tiene que venir los laborables menos sus días bloqueados (salientes, no disponibles y libre disposición), y nunca menos del mínimo del 70 %. Primero mañanas; si no llegan, tardes en consulta. Mañana y tarde cuentan 2 turnos. La mañana de un día de guardia (puerta, observación o fuera) siempre tiene consulta, o urgencias si no hay. La tarde de guardia no computa: en observación y fuera nunca es en consulta; en puerta puede pasarla en consulta si hay alguna libre.</p></div>';
 
     // Reparto docente entre adjuntos, medido en porcentaje de sus plazas
     const filas = [];
@@ -9265,7 +9332,7 @@ function renderModal(){
       '<p class="muted" style="margin-top:6px;font-size:13px">Marca los que no estén disponibles ese día (guardia saliente, docencia, vacaciones…). Al generar no se les asignará consulta.</p>'+
       '<div style="margin-top:10px">'+
         lista.map(rc=>{
-          const nom = ((state.rotantesLeyenda||{})[rc]||"").trim();
+          const nom = (nomRes(rc, dkey)||"").trim();
           const bl = rotResBloqueado(dkey, rc);
           return '<button class="btn" style="width:100%;margin-top:6px;justify-content:flex-start;'+
             (bl?'background:#475569;color:#fff;border-color:#475569':'')+'" '+
@@ -9290,7 +9357,7 @@ function renderModal(){
       return '<p class="tiny" style="margin-top:12px">'+etiqueta+' · '+code+'</p>'+
         '<div class="rotpick" style="margin-top:6px">'+
           disponibles.map(rc=>{
-            const nom = (MODE!=="viewer") ? ((state.rotantesLeyenda||{})[rc]||"").trim() : "";
+            const nom = (MODE!=="viewer") ? (nomRes(rc, date)||"").trim() : "";
             return '<button class="chip'+(actual===rc?" on":"")+'" data-action="rot-set" data-pid="'+pid+'" data-date="'+date+'" data-slot="'+slot+'" data-code="'+rc+'" title="'+esc(nom||rc)+'">'+rc+(nom?' · '+esc(nom.split(" ")[0]):'')+'</button>';
           }).join("")+
           '<button class="chip plain" data-action="rot-set" data-pid="'+pid+'" data-date="'+date+'" data-slot="'+slot+'" data-code="">⌫ Sin residente</button>'+
@@ -9306,6 +9373,7 @@ function renderModal(){
     return;
   }
   if(ui.revOficial){ root.innerHTML = viewRevisionOficial(); return; }      // v206
+  if(ui.rotCambio){ root.innerHTML = viewRotCambio(); return; }             // v210
   if(ui.editCell){
     const {pid,date} = ui.editCell;
     const p = state.physicians.find(x=>x.id===pid)||{name:"",blocked:[]};
@@ -9586,7 +9654,7 @@ function aplicarCopia(d){
       state.cambiosAdm = d.cambiosAdm||{};
       state.avisosTrafico = Array.isArray(d.avisosTrafico) ? d.avisosTrafico : [];
       state.buzon = Object.assign({url:"",claveEnvio:"",claveCalendario:""}, d.buzon||{});
-      state.rotantesLeyenda = Object.assign({R1:"",R2:"",R3:"",R4:"",R5:""}, d.rotantesLeyenda||{});
+      state.rotantesLeyenda = Object.assign({R1:"",R2:"",R3:"",R4:"",R5:""}, d.rotantesLeyenda||{}); state.rotCambios = Array.isArray(d.rotCambios) ? d.rotCambios : []; state.rotCambios = Array.isArray(d.rotCambios) ? d.rotCambios : [];
       state.holidays = d.holidays||DEFAULT_HOLIDAYS.slice();
       state.settings = Object.assign(DEFAULT_SETTINGS(), d.settings||{});
       if(!d.settings || (d.settings.v||0) < 3){
@@ -10497,7 +10565,7 @@ document.addEventListener("click", e=>{
     }
     return;
   }
-  if(act==="close-modal"){ if(stop && !el.closest(".modal")) return; ui.editCell=null; ui.revOficial=null; ui.dayDetail=null; ui.genModal=false; ui.genReport=null; ui.resetMonthModal=false; ui.reqModal=null; ui.reviewModal=null; ui.rotCell=null; ui.rotBlockDay=null; ui.avisoCopia=null; ui.tramosPid=null; renderModal(); return; }
+  if(act==="close-modal"){ if(stop && !el.closest(".modal")) return; ui.editCell=null; ui.revOficial=null; ui.rotCambio=null; ui.dayDetail=null; ui.genModal=false; ui.genReport=null; ui.resetMonthModal=false; ui.reqModal=null; ui.reviewModal=null; ui.rotCell=null; ui.rotBlockDay=null; ui.avisoCopia=null; ui.tramosPid=null; renderModal(); return; }
   switch(act){
     case "cal-clave": {
       const v = window.prompt("Clave del calendario\n\nTe la facilita el coordinador. Solo se pide una vez en este dispositivo.");
@@ -10899,6 +10967,18 @@ document.addEventListener("click", e=>{
         setSave("✓ Calendario descargado ("+rE.eventos+" citas)");
       }catch(e){ window.alert("No se ha podido generar el archivo: "+e.message); }
       break;
+    }
+    case "rot-cambio-open": { const n = new Date(state.year, ui.month, 1); ui.rotCambio = {rc:"R1", desde:n.getFullYear()+"-"+pad(n.getMonth()+1), nombre:""}; renderModal(); break; }
+    case "rot-cambio-guardar": {
+      const rc = (document.getElementById("rc-plaza")||{}).value, desde = (document.getElementById("rc-desde")||{}).value, nombre = (document.getElementById("rc-nombre")||{}).value;
+      const err = rotCambioAnadir(rc, desde, nombre);
+      ui.rotCambio = {rc, desde, nombre: err ? nombre : "", msg: err || ("✓ Anotado: "+rc+" pasa a ser "+String(nombre).trim()+".")};
+      renderModal(); render(); break;
+    }
+    case "rot-cambio-quitar": {
+      if(!window.confirm("¿Quitar este cambio de residente?")) break;
+      state.rotCambios = (state.rotCambios||[]).filter(c=>!(c.rc===el.dataset.rc && c.desde===el.dataset.desde));
+      rotCambiosAlDia(); save(); ui.rotCambio = Object.assign({}, ui.rotCambio, {msg:""}); renderModal(); render(); break;
     }
     case "rot-gen": {
       if(!window.confirm("Asignar residentes automáticamente en "+MONTHS[ui.month]+" "+state.year+".\n\n"+
@@ -12288,7 +12368,7 @@ function applyPublished(d){
   state.rotantes = d.rotantes||{};
   state.puerta = d.puerta||{};
       state.guardiaRot = d.guardiaRot||{};
-  state.rotantesLeyenda = Object.assign({R1:"",R2:"",R3:"",R4:"",R5:""}, d.rotantesLeyenda||{});
+  state.rotantesLeyenda = Object.assign({R1:"",R2:"",R3:"",R4:"",R5:""}, d.rotantesLeyenda||{}); state.rotCambios = Array.isArray(d.rotCambios) ? d.rotCambios : [];
   if(d.adminPass) state.adminPass = d.adminPass;   // la contraseña llega con la publicación
   state.rotBloqueados = d.rotBloqueados||{};
   state.traficoHoras = d.traficoHoras||{}; state.horasExtra = heLimpiar(d.horasExtra); state.registro = (d.registro && typeof d.registro==="object") ? d.registro : {}; state.respRevisadas = (d.respRevisadas && typeof d.respRevisadas==="object") ? d.respRevisadas : {};
@@ -12405,7 +12485,7 @@ async function boot(){
   if(MODE==="editor" && NEWER){ NEWER = false; sincronizarCoord().then(sy=>{ if(sy.estado==="fusionado") schedulePublish(); }); }
   // v177: la copia diaria se hace al abrir la aplicación (antes solo al entrar en Solicitudes),
   // y antes de archivar, para que la copia del día incluya lo que el archivado va a retirar.
-  if(MODE==="editor") regRebase();       // v201: foto de partida del registro de cambios
+  if(MODE==="editor"){ regRebase(); try{ const antesL = JSON.stringify(state.rotantesLeyenda); rotCambiosAlDia(); if(JSON.stringify(state.rotantesLeyenda)!==antesL) save(); }catch(e){} }   // v201 registro; v210 nombres al día
   abrirDesdeDireccion();                 // si se ha abierto tocando un aviso, va a su pantalla
   // v190: los dispositivos con avisos guardan también la dirección del servidor (para leer el motivo)
   try{ const gA = avisosGuardados(); if(gA && gA.pid && (state.buzon||{}).url && "caches" in window){
