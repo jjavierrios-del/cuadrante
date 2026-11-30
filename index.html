@@ -1693,7 +1693,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v210";
+const APP_VERSION = "v211";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -4061,7 +4061,7 @@ function viewRotCambio(){
   return '<div class="overlay" data-action="close-modal"><div class="modal" data-stop="1" id="rot-cambio">'+
     '<div class="row between"><b style="font-size:17px">Cambio de residente</b><button class="icon" data-action="close-modal" style="font-size:16px">✕</button></div>'+
     '<p class="muted" style="font-size:13px;margin-top:6px">Quién entra en una plaza a partir de un mes (siempre el día 1). La guardia del último día del residente que se va no le deja saliente al que entra, y cada mes muestra el nombre de quien estaba.</p>'+
-    '<p class="tiny" style="margin-top:10px">Plaza</p><select id="rc-plaza" style="'+est+'">'+ROT_CODES.map(rc=>'<option value="'+rc+'"'+(c.rc===rc?' selected':'')+'>'+rc+(nomRes(rc, c.desde)?' · ahora '+esc(nomRes(rc, c.desde)):'')+'</option>').join("")+'</select>'+
+    '<p class="tiny" style="margin-top:10px">Plaza</p><select id="rc-plaza" style="'+est+'"><option value="">— Elige la plaza —</option>'+ROT_CODES.map(rc=>'<option value="'+rc+'"'+(c.rc===rc?' selected':'')+'>'+rc+(nomRes(rc, c.desde)?' · ahora '+esc(nomRes(rc, c.desde)):'')+'</option>').join("")+'</select>'+
     '<p class="tiny" style="margin-top:10px">Entra el</p><select id="rc-desde" style="'+est+'">'+meses.map(mk=>'<option value="'+mk+'"'+(c.desde===mk?' selected':'')+'>'+mesTxt(mk)+'</option>').join("")+'</select>'+
     '<p class="tiny" style="margin-top:10px">Nombre del residente que entra</p><input type="text" id="rc-nombre" value="'+esc(c.nombre||"")+'" placeholder="Nombre" style="'+est+'">'+
     (c.msg ? '<div class="warnbox" style="margin-top:8px">'+esc(c.msg)+'</div>' : '')+
@@ -10968,7 +10968,7 @@ document.addEventListener("click", e=>{
       }catch(e){ window.alert("No se ha podido generar el archivo: "+e.message); }
       break;
     }
-    case "rot-cambio-open": { const n = new Date(state.year, ui.month, 1); ui.rotCambio = {rc:"R1", desde:n.getFullYear()+"-"+pad(n.getMonth()+1), nombre:""}; renderModal(); break; }
+    case "rot-cambio-open": { const n = new Date(state.year, ui.month, 1); ui.rotCambio = {rc:"", desde:n.getFullYear()+"-"+pad(n.getMonth()+1), nombre:""}; renderModal(); break; }
     case "rot-cambio-guardar": {
       const rc = (document.getElementById("rc-plaza")||{}).value, desde = (document.getElementById("rc-desde")||{}).value, nombre = (document.getElementById("rc-nombre")||{}).value;
       const err = rotCambioAnadir(rc, desde, nombre);
@@ -10986,11 +10986,12 @@ document.addEventListener("click", e=>{
         "Se sustituyen las asignaciones de residentes que ya hubiera este mes.\n\n¿Continuar?")) break;
       const r = generateRotantes();
       if(r.error){ window.alert(r.error); break; }
-      const detalle = r.residentes.map(rc=>rc+": "+r.carga[rc]).join("   ");
       setSave("✓ Residentes asignados");
-      render();
-      window.alert("Listo.\n\nAsignaciones creadas: "+r.asignadas+"\nReparto → "+detalle+
-        (r.sinCubrir?("\n\nConsultas sin residente por falta de disponibles: "+r.sinCubrir):""));
+      render();                // v211: antes fallaba aquí (r.carga ya no existía) y no se repintaba
+      const detalle = (r.resumen||[]).map(x=>"· "+x.rc+(x.nombre && x.nombre!==x.rc?" "+x.nombre:"")+": "+turnosRotante(x.rc)+" turnos (tiene que venir "+(x.meta||x.objetivo)+")").join("\n");
+      const sinM = (r.puertaSinManana||[]).length;
+      setTimeout(()=>window.alert("Listo.\n\nAsignaciones creadas: "+r.asignadas+"\n\n"+detalle+
+        (sinM?("\n\n⚠ "+sinM+" día(s) de guardia sin mañana posible: "+r.puertaSinManana.map(x=>x.rc+" el "+fmtDate(x.dia)).join(", ")):"")), 50);
       break;
     }
     case "rot-clear": {
