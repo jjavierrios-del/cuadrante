@@ -1296,6 +1296,25 @@ function snapshotBaseline(mo, forzar){
   state.baseline = state.baseline || {};
   state.baseline[mk] = snap;
 }
+// v214: celdas en que el cuadrante actual de un mes oficial difiere de su foto
+function fotoDiferencias(mk){
+  const foto = (state.baseline||{})[mk]; if(!foto) return 0;
+  const norm = a=>{ a = a||{}; return JSON.stringify([a.m||null, a.t||null, a.f||null]); };
+  const claves = new Set(Object.keys(foto));
+  Object.keys(state.assignments||{}).forEach(k=>{ if(k.slice(k.indexOf("|")+1, k.indexOf("|")+8)===mk) claves.add(k); });
+  let n = 0; claves.forEach(k=>{ if(norm(foto[k])!==norm(state.assignments[k])) n++; });
+  return n;
+}
+// v214 (decisión de Javier): renovar la foto de un mes oficial con el cuadrante tal y como está ahora,
+// para que Estadísticas cuente lo que realmente queda en el cuadrante oficial.
+function fotoActualizar(mk){
+  const snap = {};
+  Object.entries(state.assignments||{}).forEach(([k,a])=>{
+    if(k.slice(k.indexOf("|")+1, k.indexOf("|")+8)===mk) snap[k] = JSON.parse(JSON.stringify(a));
+  });
+  state.baseline = state.baseline || {};
+  state.baseline[mk] = snap;
+}
 // El mes que se muestra al abrir es el mes en curso
 let ui = {tab:"cuadrante", month:new Date().getMonth(), brush:null, scope:"year", editCell:null, dayDetail:null, confirmReset:false};
 
@@ -1693,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v213";
+const APP_VERSION = "v214";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -8885,8 +8904,7 @@ function viewStats(){
     else if(a.f&&absInfo(a.f)) r.aus++;
     [a.m,a.t].forEach((c,iSlot)=>{
       if(!c) return;
-      // v212: desde enero de 2027, la tarde del día preferido cuenta como AL, no como ALT
-      if(iSlot===1 && date>="2027-01-01" && (c.indexOf("ALT")===0 || /^RHBT[12]?$/.test(c)) && tardePreferida(r.p, new Date(date+"T12:00:00").getDay())){ r.AL++; return; }
+      // v214: la tarde del día preferido vuelve a contar como ALT en Estadísticas (el generador sigue sin contarla para el reparto de tardes)
       if(esTrafico(c)) r.TRAF++;
       else if(c==="ADM"||c==="ADMT") r.ADM++;
       else if(c==="ORT") r.ORT++;
@@ -8942,6 +8960,13 @@ function viewStats(){
       '<span class="tiny">de '+state.year+'</span></div>';
   }
   if(!state.physicians.length){ return html+'<p class="muted" style="margin-top:12px">Añade facultativos en la pestaña Equipo.</p></div>'; }
+  if(MODE==="editor"){
+    const desf = Object.keys(state.official||{}).filter(mk=>mk.slice(0,4)===String(state.year)).sort()
+      .map(mk=>({mk, n:fotoDiferencias(mk)})).filter(x=>x.n>0);
+    if(desf.length) html += '<div class="warnbox" style="margin-top:8px"><b>Meses oficiales cambiados después de marcarlos.</b> Estadísticas cuenta la foto tomada al marcar el mes como oficial. Si quieres que cuente el cuadrante tal y como está ahora, actualízala:'+
+      desf.map(x=>{ const mo=Number(x.mk.slice(5,7))-1; return '<div class="row" style="margin-top:6px;gap:8px;align-items:center;flex-wrap:wrap"><span><b>'+MONTHS[mo]+' '+x.mk.slice(0,4)+'</b> · '+x.n+' celda'+(x.n===1?'':'s')+' distinta'+(x.n===1?'':'s')+'</span>'+
+        '<button class="btn" data-action="foto-actualizar" data-mk="'+x.mk+'" style="padding:3px 10px">Actualizar estadísticas</button></div>'; }).join("")+'</div>';
+  }
   html += '<p class="muted" style="margin-top:6px">Turnos totales: <b>'+totalT+'</b> (URG computa 2; URGF se retribuye como extra, se cuenta aparte y no suma turnos). «Esperado» = jornadas laborables del periodo × % de contrato (en vista de mes, ajustado para compensar el saldo previo). Las cifras corresponden al <b>cuadrante oficial</b>: los cambios pactados entre compañeros y autorizados no alteran el cómputo de nadie. «Saldo» = jornadas trabajadas menos las debidas en el periodo elegido (+ de más, − de menos); el generador lo compensa en el mes siguiente. Usa <b>Rango</b> para computar solo los meses que ya gestionas (p.ej. octubre a diciembre).</p>';
   html += '<div style="overflow-x:auto;-webkit-overflow-scrolling:touch;margin-top:10px"><table class="stats">'+
     '<thead><tr><th>Facultativo</th><th>Turnos</th><th>Esperado</th><th>Saldo</th><th>URGLV</th><th>URG</th><th>URGF</th><th>AL</th><th>ALRU</th><th>ALT</th><th>INT</th><th>RHB</th><th>ORT</th><th>RXI</th><th>ADM</th><th>Tráf.</th><th>Aus.</th><th title="Porcentaje de sus plazas docentes con residente: consultas AL y guardias">Res.</th></tr></thead><tbody>';
@@ -12086,6 +12111,14 @@ document.addEventListener("click", e=>{
     }
     case "misemana-plegar": { const KEY = "cuadrante-misemana-v1"; try{ localStorage.setItem(KEY, localStorage.getItem(KEY)==="0" ? "1" : "0"); }catch(e){} render(); break; }
     case "reccust-ir": { ui.tab = "solicitudes"; ui.solModo = "peticiones"; ui.petSub = "custodia"; render(); break; }
+    case "foto-actualizar": {
+      if(MODE!=="editor") break;
+      const mk = el.dataset.mk; if(!mk || !isOfficialMonthKey(mk)) break;
+      const mo = Number(mk.slice(5,7))-1;
+      if(!confirm("¿Actualizar las estadísticas de "+MONTHS[mo]+" "+mk.slice(0,4)+" con el cuadrante tal y como está ahora?\n\nLos cambios hechos después de marcarlo como oficial (también los cambios entre compañeros) pasarán a contar en Estadísticas.")) break;
+      marcarDeshacer("actualizar estadísticas de "+MONTHS[mo]);
+      fotoActualizar(mk); save(); render(); break;
+    }
     case "he-anadir": case "he-quitar": {
       if(!ui.editCell || MODE!=="editor") break;
       const ec = ui.editCell;
