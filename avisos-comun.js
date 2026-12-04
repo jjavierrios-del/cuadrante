@@ -61,7 +61,7 @@ function avisoParticipa(r, pid) {
 function avisoDesdeMotivos(pid, d, visto, motivos) {
   const ult = (motivos || []).reduce((m, x) => (x && x.at > m ? x.at : m), (visto && visto.motAt) || "");
   const lim = new Date(Date.now() - 10 * 60000).toISOString();
-  const limSalud = new Date(Date.now() - 26 * 3600e3).toISOString();     // v197: el aviso de madrugada sale a las 9:00
+  const limSalud = new Date(Date.now() - 4 * 864e5).toISOString();     // v197: el aviso de madrugada sale a las 9:00 (v215: el del sábado, el lunes)
   const nuevos = (motivos || []).filter((m) => m && m.at && (visto && visto.motAt ? m.at > visto.motAt : m.at > (m.t === "salud" ? limSalud : lim)));
   const partes = []; let ir = null;
   const n = (t) => nuevos.filter((m) => m.t === t).length;
@@ -132,7 +132,7 @@ function avisoComponer(pid, d, visto, hoy, motivos) {
   const recs = (Array.isArray(d.recordatorios) ? d.recordatorios : []).filter((r) => r && r.id && (r.para === "todos" || (Array.isArray(r.para) && r.para.indexOf(pid) >= 0)));
   const nuevo = { of: of, asg: asg, sol: sol, rep: rep, rec: recs.map((r) => r.id) };
   // v199: recordatorio de custodia (solo llega a quien la tiene activada; viene del servidor, no del cuadrante)
-  const motC = (motivos || []).filter((m) => m && m.t === "custodia" && m.at && (visto && visto.motAt ? m.at > visto.motAt : m.at > new Date(Date.now() - 26 * 3600e3).toISOString()));
+  const motC = (motivos || []).filter((m) => m && m.t === "custodia" && m.at && (visto && visto.motAt ? m.at > visto.motAt : m.at > new Date(Date.now() - 4 * 864e5).toISOString()));   // v215: puede esperar el fin de semana
   nuevo.motAt = (motivos || []).reduce((x, m) => (m && m.at > x ? m.at : x), (visto && visto.motAt) || "");
   let ir = { tab: "cuadrante" };
   const items = [];          // v185: detalle para la tarjeta de novedades de la app
