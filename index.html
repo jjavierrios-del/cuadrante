@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v214";
+const APP_VERSION = "v215";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -6698,7 +6698,7 @@ function viewAjustesAvisos(){
             : "cuando se resuelva una solicitud tuya, cambie un turno tuyo, administración te ponga o quite un tráfico o salga un mes oficial";
   return '<div class="card" id="card-avisos"><h2>Avisos en este dispositivo</h2>'+
     '<p class="muted" style="margin-top:2px;font-size:13px">Recibe una notificación '+que+', aunque la aplicación esté cerrada. '+
-    'Se activa en cada dispositivo por separado. Suenan de 9:00 a 21:00; lo que ocurra fuera de ese horario llega a las 9:00.</p>'+
+    'Se activa en cada dispositivo por separado. Suenan de lunes a viernes de 9:00 a 15:00; lo que ocurra fuera de ese horario llega a las 9:00 del siguiente día laborable.</p>'+
     (avisosSoportados() ? '' :
       '<div class="warnbox" style="margin-top:8px">Este navegador no admite avisos. En iPhone, añade la aplicación a la pantalla de inicio (Compartir → Añadir a pantalla de inicio) y ábrela desde ahí.</div>')+
     '<p style="margin-top:10px;font-size:14px">Estado: <b style="color:'+(activo?"var(--emerald-700)":"var(--slate-500)")+'">'+

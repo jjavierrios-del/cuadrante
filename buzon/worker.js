@@ -301,10 +301,22 @@ function horaMadrid(env) {
   if (env.HORA_PRUEBA !== undefined) return Number(env.HORA_PRUEBA);
   return Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Madrid", hour: "2-digit", hour12: false }).format(new Date())) % 24;
 }
-// Los avisos suenan de 9:00 a 21:00 (decisión de Javier). Fuera de ese tramo no se envía
-// nada: queda en cola y se entrega junto a las 9:00.
-const HORA_INICIO = 9, HORA_FIN = 21;
-const enSilencio = (env) => { const h = horaMadrid(env); return h >= HORA_FIN || h < HORA_INICIO; };
+// Día de la semana en Madrid (0 = domingo … 6 = sábado). DIA_PRUEBA solo existe en las pruebas.
+function diaMadrid(env) {
+  if (env.DIA_PRUEBA !== undefined) return Number(env.DIA_PRUEBA);
+  const d = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/Madrid", weekday: "short" }).format(new Date());
+  return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(d);
+}
+// v215 (decisión de Javier): los avisos suenan de lunes a viernes de 9:00 a 15:00. Fuera de ese
+// tramo (tardes, noches, sábados y domingos) no se envía nada: queda en cola y se entrega junto
+// a las 9:00 del siguiente día de lunes a viernes. Antes: todos los días de 9:00 a 21:00.
+const HORA_INICIO = 9, HORA_FIN = 15;
+const enSilencio = (env) => {
+  const h = horaMadrid(env), d = diaMadrid(env);
+  return d === 0 || d === 6 || h >= HORA_FIN || h < HORA_INICIO;
+};
+// La cola y los motivos aguantan 5 días: lo del viernes por la tarde espera hasta el lunes.
+const TTL_ESPERA = 60 * 60 * 24 * 5;
 // Solo se avisa a facultativos y a administración por esta vía (nunca al propio coordinador)
 const pidAvisable = (p) => p === PID_ADMVO || /^[a-z0-9]{4,16}$/.test(String(p || ""));
 
@@ -354,15 +366,15 @@ async function anotarMotivo(env, pids, motivo) {
     if (pid !== PID_COORD && pid !== PID_ADMVO && !(motivo.t === "custodia" && /^[a-z0-9]{4,16}$/.test(String(pid)))) continue;
     const k = "mot:" + pid;
     const lista = ((await env.BUZON.get(k, "json")) || []).concat([Object.assign({ at: new Date().toISOString() }, motivo)]).slice(-12);
-    await env.BUZON.put(k, JSON.stringify(lista), { expirationTtl: 60 * 60 * 24 * 3 });
+    await env.BUZON.put(k, JSON.stringify(lista), { expirationTtl: TTL_ESPERA });
   }
 }
-// Avisa a esas personas ahora o, fuera del horario de avisos, lo deja en cola hasta las 9:00
+// Avisa a esas personas ahora o, fuera del horario de avisos, lo deja en cola hasta las 9:00 del siguiente día laborable
 async function avisar(env, pids, motivo) {
   try {
     await anotarMotivo(env, pids, motivo);
     if (enSilencio(env)) {
-      for (const pid of pids) if (pid) await env.BUZON.put("cola:" + pid, "1", { expirationTtl: 60 * 60 * 24 });
+      for (const pid of pids) if (pid) await env.BUZON.put("cola:" + pid, "1", { expirationTtl: TTL_ESPERA });
       return { enCola: true };
     }
     return await enviarToques(env, pids);
@@ -486,7 +498,8 @@ export default {
         try { await revisarSalud(env, copia); } catch (e) { /* la comprobación nunca debe romper la copia */ }
         return copia;
       }
-      if (horaMadrid(env) === HORA_INICIO) return vaciarCola(env);   // de las dos horas programadas, solo una es las 9:00 de Madrid
+      // de las dos horas programadas, solo una es las 9:00 de Madrid; sábado y domingo la cola sigue esperando
+      if (horaMadrid(env) === HORA_INICIO && !enSilencio(env)) return vaciarCola(env);
       return null;
     })();
     if (ctx && ctx.waitUntil) ctx.waitUntil(tarea);
@@ -895,7 +908,7 @@ async function atender(request, env, ctx) {
           return json({ error: "Ya hay demasiados dispositivos con avisos para esa persona." }, 409);
         }
         await env.BUZON.put(clave, JSON.stringify({ endpoint: endpoint, pid: pid, alta: new Date().toISOString() }));
-        return json({ ok: true, horario: "9:00–21:00" });
+        return json({ ok: true, horario: "lunes a viernes, 9:00–15:00" });
       }
 
       // ---------- Peticiones de los repartos de puentes, SS y Feria (v183) ----------
