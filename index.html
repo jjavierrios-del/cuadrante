@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v215";
+const APP_VERSION = "v216";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -6280,19 +6280,19 @@ const HE_FESTIVOS_DEF = [
 // Nombre completo de cada facultativo, en el orden de la plantilla de nóminas.
 // Se puede corregir desde Exportar; un facultativo nuevo sale con su nombre corto hasta rellenarlo.
 const HE_NOMBRES_DEF = [
-  ["BRAVO","BRAVO PANIAGUA, MARIA MERCEDES"],
-  ["GONZALEZ","GONZALEZ CARMONA, OBDULIA ESPERANZA"],
-  ["LOBO","LOBO MANCHA, FRANCISCO"],
-  ["PASTOR","PASTOR MAÑOSA, CAROLINA"],
-  ["PONS","PONS SARACIBAR, YAMILETH"],
-  ["PORRUA","PORRUA DEL SAZ, ANA"],
-  ["PRIETO","PRIETO LUCENA, JUAN RAFAEL"],
-  ["RIOS","RIOS GARCIA, JOSE JAVIER"],
-  ["ROBLES","ROBLES PEREZ DE AZPILLAGA, MARIA ALEJANDRA"],
-  ["RODRIGUEZ","RODRIGUEZ PAJUELO, NURIA"],
-  ["SUAREZ","SUAREZ RUIZ, JULIA"],
-  ["VAZQUEZ","VAZQUEZ SOUSA, MARIA DEL CARMEN"],
-  ["GALIANA","GALIANA CALERO, FCO DE PAULA"]
+  ["BRAVO","BRAVO PANIAGUA, MARIA MERCEDES","4356"],
+  ["GONZALEZ","GONZALEZ CARMONA, OBDULIA ESPERANZA","1405"],
+  ["LOBO","LOBO MANCHA, FRANCISCO","15258"],
+  ["PASTOR","PASTOR MAÑOSA, CAROLINA","1102"],
+  ["PONS","PONS SARACIBAR, YAMILETH","3766"],
+  ["PORRUA","PORRUA DEL SAZ, ANA","13362"],
+  ["PRIETO","PRIETO LUCENA, JUAN RAFAEL","1613"],
+  ["RIOS","RIOS GARCIA, JOSE JAVIER","11024"],
+  ["ROBLES","ROBLES PEREZ DE AZPILLAGA, MARIA ALEJANDRA","4460"],
+  ["RODRIGUEZ","RODRIGUEZ PAJUELO, NURIA","6474"],
+  ["SUAREZ","SUAREZ RUIZ, JULIA","6181"],
+  ["VAZQUEZ","VAZQUEZ SOUSA, MARIA DEL CARMEN","2823"],
+  ["GALIANA","GALIANA CALERO, FCO DE PAULA","30943"]
 ];
 // ---- v198: horas extra por cobertura de bajas (HE6, HE7, HE12) ----
 // Las marca solo el coordinador, a mano, en la celda. Son un dato aparte: no son turnos,
@@ -6326,7 +6326,7 @@ function heQuitar(pid, k, i){
 }
 function heNombreDef(corto){
   const i = HE_NOMBRES_DEF.findIndex(x=>x[0]===String(corto||"").trim().toUpperCase());
-  return {orden: i<0 ? 999 : i, nombre: i<0 ? "" : HE_NOMBRES_DEF[i][1]};
+  return {orden: i<0 ? 999 : i, nombre: i<0 ? "" : HE_NOMBRES_DEF[i][1], id: i<0 ? "" : (HE_NOMBRES_DEF[i][2]||"")};
 }
 function heCfg(){
   const c = (state.settings && state.settings.horasExtras) || {};
@@ -6361,7 +6361,7 @@ function horasExtrasMes(mo){
   const filas = state.physicians.map(p=>{
     const n = nom[p.id] || {};
     const def = heNombreDef(p.name);
-    const f = {pid:p.id, corto:p.name, id:String(n.id||""), nombre:String(n.nombre||"") || def.nombre || p.name, orden:def.orden,
+    const f = {pid:p.id, corto:p.name, id:String(n.id||def.id||""), nombre:String(n.nombre||"") || def.nombre || p.name, orden:def.orden,
                diasG:[], diasT:[], diasFE:[], diasHE:[], hHE:0};
     for(let d=1; d<=dim; d++){
       const k = keyOf(state.year, mo, d);
@@ -6487,12 +6487,12 @@ function viewHorasExtras(){
     '<div class="row" style="margin-top:12px;gap:8px;flex-wrap:wrap">'+
       '<button class="btn primary" data-action="he-descargar">Descargar hoja de horas extras</button></div>'+
     '<details style="margin-top:14px"><summary style="cursor:pointer;font-size:14px"><b>Nombres completos e ID de nómina</b></summary>'+
-      '<p class="muted" style="font-size:12px;margin-top:6px">Son los que aparecen en la hoja descargada. Los nombres ya vienen puestos; lo que cambies aquí y los ID se guardan solo en este dispositivo.</p>'+
+      '<p class="muted" style="font-size:12px;margin-top:6px">Son los que aparecen en la hoja descargada. Los nombres y los ID ya vienen puestos; lo que cambies aquí se guarda solo en este dispositivo.</p>'+
       state.physicians.map(p=>{
         const n = nom[p.id] || {};
         return '<div class="row" style="gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap">'+
           '<span style="min-width:92px;font-size:13px"><b>'+esc(p.name)+'</b></span>'+
-          '<input type="text" inputmode="numeric" data-field="he-nom-id" data-pid="'+p.id+'" value="'+esc(n.id||"")+'" placeholder="ID" style="width:74px;'+inp+'">'+
+          '<input type="text" inputmode="numeric" data-field="he-nom-id" data-pid="'+p.id+'" value="'+esc(n.id||heNombreDef(p.name).id)+'" placeholder="ID" style="width:74px;'+inp+'">'+
           '<input type="text" data-field="he-nom-nombre" data-pid="'+p.id+'" value="'+esc(n.nombre||heNombreDef(p.name).nombre)+'" placeholder="APELLIDOS, NOMBRE" style="flex:1;min-width:180px;'+inp+'">'+
         '</div>';
       }).join("")+
