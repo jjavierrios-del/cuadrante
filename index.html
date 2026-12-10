@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v219";
+const APP_VERSION = "v220";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -10784,6 +10784,57 @@ function generateMonth(mode){
         }
         if(done) break;
       }
+    }
+  }
+
+  // =========================================================
+  // FASE 8 (v220, decisión de Javier) · MAÑANAS PARA QUIEN NO PUEDE VENIR EL VIERNES: de lunes a jueves las
+  // consultas se llenan y el viernes sobran. Si alguien que no puede venir ese viernes (p. ej. Bravo) tiene una
+  // tarde que no es la de su día preferido, y otro tiene una AL de lunes a jueves y puede venir el viernes de esa
+  // misma semana con consulta libre, el segundo se pasa al viernes y el primero coge esa mañana y deja la tarde.
+  // Nadie cambia sus turnos ni los de la semana; se respetan bloqueos, ausencias y no disponibilidades.
+  // =========================================================
+  {
+    const esAL = c=> /^AL[1-7]$/.test(c||"");
+    const tardeNormal = a=> !!(a && a.t && !esManual(a.t));
+    const libreAL = (dkey, salvo)=>{ const u={}; state.physicians.forEach(q=>{ if(q===salvo) return; const x=getA(q.id,dkey); if(x&&x.m) u[x.m]=1; });
+      return MORNING.map(c=>c.code).find(c=>esAL(c) && !u[c]) || null; };
+    let vueltas = 0;
+    while(vueltas++ < 200){
+      let hecho = false;
+      // quien más tardes fuera de su día preferido tiene, primero
+      const sinViernes = state.physicians.filter(p=>!esDeRHB(p)).map(p=>({p, n:labDays.filter(d=>tardeNormal(getA(p.id,d.key)) && !tardePreferida(p,d.dow)).length}))
+        .filter(x=>x.n>0).sort((x,y)=> (y.n-x.n) || (Math.random()-0.5)).map(x=>x.p);
+      for(const Y of sinViernes){
+        for(const F of labDays.filter(d=>d.dow===5)){
+          if(!(blockedOn(Y,F) || !notAbsent(Y,F.key))) continue;          // solo si ese viernes no puede venir
+          const wk = isoWeek(F.key);
+          const semana = labDays.filter(d=>isoWeek(d.key)===wk);
+          const dT = semana.find(d=>d.dow!==5 && tardeNormal(getA(Y.id,d.key)) && !tardePreferida(Y,d.dow));
+          if(!dT) continue;
+          if(!hayHuecoMañana(F.key)) continue;
+          for(const D of semana.filter(d=>d.dow!==5)){
+            if(!freeM(Y,D.key) || blockedOn(Y,D) || !notAbsent(Y,D.key)) continue;
+            const X = state.physicians.find(q=>q!==Y && !esDeRHB(q) && esAL((getA(q.id,D.key)||{}).m) && !(getA(q.id,D.key)||{}).t &&
+                                              !blockedOn(q,F) && notAbsent(q,F.key) && freeM(q,F.key));
+            if(!X) continue;
+            const cF = libreAL(F.key); if(!cF) continue;
+            const cD = getA(X.id,D.key).m;
+            // X: del día D al viernes
+            const aX = Object.assign({}, getA(X.id,D.key)); aX.m = null;
+            if(aX.t || aX.f) state.assignments[X.id+"|"+D.key] = aX; else delete state.assignments[X.id+"|"+D.key];
+            state.assignments[X.id+"|"+F.key] = Object.assign({}, getA(X.id,F.key)||{}, {m:cF});
+            // Y: coge la mañana del día D y deja la tarde
+            const aT = Object.assign({}, getA(Y.id,dT.key)); aT.t = null;
+            if(aT.m || aT.f) state.assignments[Y.id+"|"+dT.key] = aT; else delete state.assignments[Y.id+"|"+dT.key];
+            state.assignments[Y.id+"|"+D.key] = Object.assign({}, getA(Y.id,D.key)||{}, {m:cD});
+            hecho = true; break;
+          }
+          if(hecho) break;
+        }
+        if(hecho) break;
+      }
+      if(!hecho) break;
     }
   }
 
