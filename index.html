@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v218";
+const APP_VERSION = "v219";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -8910,7 +8910,7 @@ function viewStats(){
       else if(c==="ORT") r.ORT++;
       else if(c==="RXINT") r.RXINT++;
       else if(c==="ALRU") r.ALRU++;
-      else if(c.indexOf("ALT")===0 || c==="RHBT") r.ALT++;
+      else if(c.indexOf("ALT")===0 || /^RHBT/.test(c)) r.ALT++;     // v219: también RHBT1/RHBT2 (antes contaban como RHB de mañana)
       else if(c==="ALINTER") r.INT++;
       else if(c.indexOf("RHB")===0) r.RHB++;
       else if(c.indexOf("AL")===0) r.AL++;
@@ -8969,7 +8969,7 @@ function viewStats(){
   }
   html += '<p class="muted" style="margin-top:6px">Turnos totales: <b>'+totalT+'</b> (URG computa 2; URGF se retribuye como extra, se cuenta aparte y no suma turnos). «Esperado» = jornadas laborables del periodo × % de contrato (en vista de mes, ajustado para compensar el saldo previo). Las cifras corresponden al <b>cuadrante oficial</b>: los cambios pactados entre compañeros y autorizados no alteran el cómputo de nadie. «Saldo» = jornadas trabajadas menos las debidas en el periodo elegido (+ de más, − de menos); el generador lo compensa en el mes siguiente. Usa <b>Rango</b> para computar solo los meses que ya gestionas (p.ej. octubre a diciembre).</p>';
   html += '<div style="overflow-x:auto;-webkit-overflow-scrolling:touch;margin-top:10px"><table class="stats">'+
-    '<thead><tr><th>Facultativo</th><th>Turnos</th><th>Esperado</th><th>Saldo</th><th>URGLV</th><th>URG</th><th>URGF</th><th>AL</th><th>ALRU</th><th>ALT</th><th>INT</th><th>RHB</th><th>ORT</th><th>RXI</th><th>ADM</th><th>Tráf.</th><th>Aus.</th><th title="Porcentaje de sus plazas docentes con residente: consultas AL y guardias">Res.</th></tr></thead><tbody>';
+    '<thead><tr><th>Facultativo</th><th>Turnos</th><th>Esperado</th><th>Saldo</th><th>URGLV</th><th>URG</th><th>URGF</th><th>AL</th><th>ALRU</th><th title="Tardes de consulta: ALT1-ALT5 y tardes de RHB (RHBT1, RHBT2, RHBT)">ALT</th><th>INT</th><th>RHB</th><th>ORT</th><th>RXI</th><th>ADM</th><th>Tráf.</th><th>Aus.</th><th title="Porcentaje de sus plazas docentes con residente: consultas AL y guardias">Res.</th></tr></thead><tbody>';
   // Porcentaje de consultas del facultativo que llevan residente, en el periodo mostrado
   const pctResidente = (pid)=>{
     const pf = state.physicians.find(x=>x.id===pid);
@@ -10369,6 +10369,56 @@ function generateMonth(mode){
           if(puesto) break;
         }
         if(!puesto) break;
+      }
+      // v219 (decisión de Javier) · EQUILIBRIO de tardes de RHB en proporción a la jornada. Si uno tiene menos
+      // (p. ej. González, que se queda todas las mañanas para la RHB1) y otro más, se intercambian en la misma
+      // semana: el que tiene de más deja su tarde y pasa la RHB de mañana del otro un día en que puede venir
+      // (en la práctica de miércoles a viernes); el otro hace la tarde de RHB de lunes a jueves. Nadie cambia
+      // sus turnos, las RHB de mañana siguen cubiertas y se respetan bloqueos y una tarde por semana.
+      const esRHBT = a=> !!(a && /^RHBT/.test(a.t||""));
+      const nT = p=> labDays.filter(d=>esRHBT(getA(p.id,d.key))).length;
+      const ratio = (p, n)=> n/Math.max(0.05,weight(p));
+      let vueltas = 0;
+      while(vueltas++ < 40){
+        let hecho = false;
+        const ord = G4.slice().sort((x,y)=> ratio(x,nT(x)) - ratio(y,nT(y)));
+        for(const bajo of ord){
+          for(const alto of ord.slice().reverse()){
+            if(alto===bajo) continue;
+            const tb = nT(bajo), ta = nT(alto);
+            if(!(ta>0 && ratio(bajo,tb+1) < ratio(alto,ta) - 1e-9)) continue;   // solo si mejora el reparto
+            // tardes del «alto» que podría dejar
+            for(const dT of labDays.filter(d=>esRHBT(getA(alto.id,d.key)))){
+              const wk = isoWeek(dT.key);
+              const semana = labDays.filter(d=>isoWeek(d.key)===wk);
+              if(semana.some(d=>esRHBT(getA(bajo.id,d.key)) || (getA(bajo.id,d.key)||{}).t)) continue;   // ya tiene tarde esa semana
+              // mañana de RHB del «bajo» que el «alto» puede pasar
+              const dM = semana.find(d=>{ const a=getA(bajo.id,d.key); if(!a || !/^RHB[12]$/.test(a.m||"") || a.t || a.f) return false;
+                const b=getA(alto.id,d.key); return !(b && (b.m || b.f || (b.t && d.key!==dT.key))) && !blockedOn(alto,d) && notAbsent(alto,d.key); });
+              if(!dM) continue;
+              // tarde para el «bajo» esa semana (lunes a jueves)
+              const tCod = getA(alto.id,dT.key).t;
+              const libreT = (d)=>{ const u={}; state.physicians.forEach(q=>{ if(q===alto && d.key===dT.key) return; const x=getA(q.id,d.key); if(x&&x.t) u[x.t]=1; }); return codsT.find(c=>!u[c]) || null; };
+              const dB = semana.filter(d=>d.dow!==5).sort((x,y)=> (x.key===dT.key?0:1)-(y.key===dT.key?0:1)).find(d=>{
+                if(blockedOn(bajo,d,"t") || !notAbsent(bajo,d.key)) return false;
+                const a = d.key===dM.key ? null : getA(bajo.id,d.key); if(a && (a.t || a.f)) return false;
+                return !!libreT(d); });
+              if(!dB) continue;
+              // intercambio
+              const codM = getA(bajo.id,dM.key).m;
+              const aAlto = Object.assign({}, getA(alto.id,dT.key)); aAlto.t = null;
+              if(aAlto.m || aAlto.f) state.assignments[alto.id+"|"+dT.key] = aAlto; else delete state.assignments[alto.id+"|"+dT.key];
+              const aBajo = Object.assign({}, getA(bajo.id,dM.key)); aBajo.m = null;
+              if(aBajo.t || aBajo.f) state.assignments[bajo.id+"|"+dM.key] = aBajo; else delete state.assignments[bajo.id+"|"+dM.key];
+              state.assignments[alto.id+"|"+dM.key] = Object.assign({}, getA(alto.id,dM.key)||{}, {m:codM});
+              state.assignments[bajo.id+"|"+dB.key] = Object.assign({}, getA(bajo.id,dB.key)||{}, {t:libreT(dB)});
+              hecho = true; break;
+            }
+            if(hecho) break;
+          }
+          if(hecho) break;
+        }
+        if(!hecho) break;
       }
     }
   }
