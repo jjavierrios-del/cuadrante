@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v221";
+const APP_VERSION = "v222";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -9990,6 +9990,19 @@ function generateMonth(mode){
   // dedican sus turnos a RHB: primero las dos RHB de mañana de cada día y, lo que sobre, tardes de RHB.
   const esDeRHB = p=> esRHB(p) && !p.noRhb;
   const CODS_RHBT = ["RHBT1","RHBT2","RHBT"];
+  // v222 (decisión de Javier): a los de RHB, la tarde solo un día en que también pasan RHB de mañana,
+  // salvo que tengan activada la «tarde suelta» en su ficha.
+  // v223 (decisión de Javier): el generador nunca pone dos «tardes» en días seguidos a la misma persona. Cuenta como
+  // tarde una consulta de tarde (no el ADM de tarde) o una guardia (URG, URGLV, URGF): p. ej. URG un día y AL+ALT
+  // al siguiente. Lo puesto a mano se respeta.
+  const diaMas = (dkey, n)=>{ const pr=dkey.split("-").map(Number); const x=new Date(pr[0], pr[1]-1, pr[2]+n); return keyOf(x.getFullYear(), x.getMonth(), x.getDate()); };
+  const tardeEn = (p, dkey)=>{ const a = state.assignments[p.id+"|"+dkey]; return !!a && ((!!a.t && a.t!=="ADMT") || a.f==="URG" || a.f==="URGLV" || a.f==="URGF"); };
+  const tardeContigua = (p, dkey)=> tardeEn(p, diaMas(dkey,-1)) || tardeEn(p, diaMas(dkey,1));
+  // ¿El día anterior o el siguiente es su tarde preferida? Entonces se evita darle guardia ese día (si no, la
+  // prohibición de tardes seguidas le quitaría su tarde preferida). No aplica a los de RHB (su tarde es condicional).
+  const prefContigua = (p, dkey)=>{ if(!p.tardePref || esDeRHB(p)) return false;
+    return [-1,1].some(n=>{ const k=diaMas(dkey,n); const w=new Date(k+"T12:00:00").getDay(); return w>=1 && w<=4 && !hsetGlobal.has(k) && tardePreferida(p,w) && !bloqueaTurno(p,w,"t",k); }); };
+  const tardeRHBok = (p, dkey)=> !tardeContigua(p, dkey) && (!esDeRHB(p) || admiteTardeSuelta(p) || /^RHB[12]$/.test((getA(p.id,dkey)||{}).m||""));
 
   // ===== OBJETIVO de contrato = TODOS los días laborables del mes × % (los bloqueos NO reducen) =====
   const target = {}, baseTarget = {}, carry = {}, ausDias = {};
@@ -10247,8 +10260,9 @@ function generateMonth(mode){
     urgfDias.forEach(d=>{
       const has = state.physicians.some(p=>{const a=getA(p.id,d.key); return a&&(a.f==="URG"||a.f==="URGF");}) || extGuardiaEn(d.key);
       if(has) return;   // ya asignado (por el generador, a mano o a EXT): se respeta
-      const libres = state.physicians.filter(p=> !p.noUrgf && puedeUrgencia(p,d.key) && !bloqueaGuardia(p,d.dow,d.key) && notAbsent(p,d.key) && freeM(p,d.key) && freeT(p,d.key));
+      let libres = state.physicians.filter(p=> !p.noUrgf && puedeUrgencia(p,d.key) && !bloqueaGuardia(p,d.dow,d.key) && notAbsent(p,d.key) && freeM(p,d.key) && freeT(p,d.key) && !tardeContigua(p,d.key));
       if(!libres.length){ missing_push(unfilled,d.key,"URGF"); return; }
+      { const sinPref = libres.filter(p=>!prefContigua(p,d.key)); if(sinPref.length) libres = sinPref; }   // v222
       // v192: antes que nada, quien no tiene ese fin de semana de custodia
       const libresC = sinCust(libres, d.key).length ? sinCust(libres, d.key) : libres;
       // Preferencia ABSOLUTA por quien aún no tiene ninguna URGF este mes.
@@ -10277,9 +10291,10 @@ function generateMonth(mode){
       if(has) return;
       // URGLV: lunes, viernes, vísperas de festivo y días siguientes a un festivo
       const esLV = (d.dow===1 || d.dow===5 || esPrefestivo(d.key));
-      const cand = state.physicians.filter(p=>
-        !p.noUrg && puedeUrgencia(p,d.key) && !blockedOn(p,d,"f") && notAbsent(p,d.key) && freeM(p,d.key) && freeT(p,d.key)
+      let cand = state.physicians.filter(p=>
+        !p.noUrg && puedeUrgencia(p,d.key) && !blockedOn(p,d,"f") && notAbsent(p,d.key) && freeM(p,d.key) && freeT(p,d.key) && !tardeContigua(p,d.key)
       );
+      { const sinPref = cand.filter(p=>!prefContigua(p,d.key)); if(sinPref.length) cand = sinPref; }   // v222: no junto a su tarde preferida
       const counter = esLV ? urglvLoad : urgLoad;
       const code = esLV ? "URGLV" : "URG";
       // v192: primero entre quienes no tienen ese viernes de custodia; si no sale nadie, entre todos
@@ -10291,6 +10306,8 @@ function generateMonth(mode){
     });
   }
 
+  const cuotaRHB = {};   // v223: tardes de RHB reservadas a cada uno de los de RHB (fase 2a)
+  const reservaRHB = p=> esDeRHB(p) && (cuotaRHB[p.id]||0) > 0 && deficit(p) - (cuotaRHB[p.id]||0) < 0.5;   // no le quedan turnos fuera de su cupo de tardes
   // =========================================================
   // FASE 2a (v218, decisión de Javier) · RHB PRIMERO: cada día laborable, las dos consultas de RHB de
   // mañana (RHB1 y RHB2) se llenan con los de RHB, antes que RXINT, ALINTER, ORT, ALRU y las AL.
@@ -10302,20 +10319,47 @@ function generateMonth(mode){
     const G4 = state.physicians.filter(esDeRHB);
     const codsRHB = ["RHB1","RHB2"].filter(c=>pool.indexOf(c)>=0);
     if(G4.length && codsRHB.length){
-      const puedeRHB = (p,d)=> !blockedOn(p,d) && notAbsent(p,d.key) && freeM(p,d.key) && hayHuecoMañana(d.key) &&
-                                !weekFull(p,d.key,1) && deficit(p) >= 0.5-1e-9;
       const libresRHB = (dkey)=>{ const u={}; state.physicians.forEach(q=>{ const a=getA(q.id,dkey); if(a&&a.m) u[a.m]=1; }); return codsRHB.filter(c=>!u[c]); };
-      const orden = labDays.slice().sort((x,y)=> (G4.filter(p=>puedeRHB(p,x)).length - G4.filter(p=>puedeRHB(p,y)).length) || x.key.localeCompare(y.key));
+      // v223 (decisión de Javier) · CUPO DE TARDES DE RHB en proporción a la jornada, SIN descontar las guardias:
+      // los turnos que les sobran a los cuatro tras cubrir todas las RHB de mañana se reparten como tardes según
+      // su porcentaje, y a cada uno se le reservan esos turnos antes de darle mañanas. Así quien hace guardias
+      // no se queda sin tardes por ellas (ni las guardias cuentan como tardes). Si sin esa reserva una RHB de
+      // mañana se quedaría vacía, se usa (cubrir la mañana va antes).
+      {
+        const turnos = p=> Math.max(0, Math.round(deficit(p)));
+        const huecos = labDays.reduce((n,d)=>n+libresRHB(d.key).length, 0);
+        const semanas = {}; labDays.filter(d=>d.dow!==5).forEach(d=>{ semanas[isoWeek(d.key)]=1; });
+        const maxT = Object.keys(semanas).length;
+        let sobra = Math.max(0, G4.reduce((n,p)=>n+turnos(p),0) - huecos);
+        const pesos = {}; G4.forEach(p=>{ pesos[p.id]=weight(p); cuotaRHB[p.id]=0; });
+        let vivos = G4.filter(p=>turnos(p)>0);
+        while(sobra>0 && vivos.length){
+          const tot = vivos.reduce((n,p)=>n+pesos[p.id],0);
+          // al que más lejos está de su parte proporcional
+          vivos.sort((x,y)=> (cuotaRHB[x.id]/pesos[x.id]) - (cuotaRHB[y.id]/pesos[y.id]) || (pesos[y.id]-pesos[x.id]));
+          const p = vivos[0];
+          cuotaRHB[p.id]++; sobra--;
+          vivos = vivos.filter(q=> cuotaRHB[q.id] < Math.min(maxT, turnos(q)));
+          if(!tot) break;
+        }
+      }
+      const cuotaPend = p=> Math.max(0, (cuotaRHB[p.id]||0));
+      const puedeRHB = (p,d,estricto)=> !blockedOn(p,d) && notAbsent(p,d.key) && freeM(p,d.key) && hayHuecoMañana(d.key) &&
+                                !weekFull(p,d.key,1) && (deficit(p) - (estricto ? cuotaPend(p) : 0)) >= 0.5-1e-9;
+      const orden = labDays.slice().sort((x,y)=> (G4.filter(p=>puedeRHB(p,x,true)).length - G4.filter(p=>puedeRHB(p,y,true)).length) || x.key.localeCompare(y.key));
       const hecho = {};
       orden.forEach(d=>{
         hecho[d.key] = true;
         let libres = libresRHB(d.key);
         while(libres.length){
-          const cand = G4.filter(p=>puedeRHB(p,d));
+          let estricto = true;
+          let cand = G4.filter(p=>puedeRHB(p,d,true));
+          if(!cand.length){ estricto = false; cand = G4.filter(p=>puedeRHB(p,d,false)); }     // cubrir la mañana va antes que la tarde reservada
           if(!cand.length){ libres.forEach(c=>missing_push(unfilled, d.key, c+" (nadie de RHB disponible)")); break; }
           // días que aún le quedan a cada uno en los que podría venir
-          const quedan = p=> orden.filter(x=>!hecho[x.key] && puedeRHB(p,x)).length;
-          cand.sort((x,y)=>{ const rx=deficit(x)/Math.max(1,quedan(x)), ry=deficit(y)/Math.max(1,quedan(y));
+          const quedan = p=> orden.filter(x=>!hecho[x.key] && puedeRHB(p,x,estricto)).length;
+          const libre = p=> deficit(p) - (estricto ? cuotaPend(p) : 0);
+          cand.sort((x,y)=>{ const rx=libre(x)/Math.max(1,quedan(x)), ry=libre(y)/Math.max(1,quedan(y));
             if(Math.abs(rx-ry)>1e-9) return ry-rx;
             const px = libres.indexOf(x.pref)>=0 ? 0 : 1, py = libres.indexOf(y.pref)>=0 ? 0 : 1; if(px!==py) return px-py;
             return Math.random()-0.5; });
@@ -10323,6 +10367,7 @@ function generateMonth(mode){
           const c = libres.indexOf(p.pref)>=0 ? p.pref : libres[0];
           state.assignments[p.id+"|"+d.key] = Object.assign({}, getA(p.id,d.key)||{}, {m:c});
           load[p.id]++; assigned++;
+          if(!estricto && deficit(p) - cuotaPend(p) < -0.5) cuotaRHB[p.id] = Math.max(0, cuotaRHB[p.id]-1);   // ha gastado un turno de su cupo de tardes
           libres = libresRHB(d.key);
         }
       });
@@ -10340,7 +10385,7 @@ function generateMonth(mode){
     labDays.filter(d=>d.dow===4).forEach(d=>{
       const ya = state.physicians.some(p=>{const a=getA(p.id,d.key); return a&&a.m==="RXINT";});
       if(ya) return;
-      const cand = state.physicians.filter(p=> !p.noRxint && !blockedOn(p,d) && notAbsent(p,d.key) && freeM(p,d.key));
+      const cand = state.physicians.filter(p=> !p.noRxint && !reservaRHB(p) && !blockedOn(p,d) && notAbsent(p,d.key) && freeM(p,d.key));
       const p = pickRound(cand, mesPrimero(rxMes, rxLoad), 1, d.key);
       if(p){ state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{m:"RXINT"}); load[p.id]++; intvLoad[p.id]++; rxLoad[p.id]++; intvMes[p.id]++; rxMes[p.id]++; assigned++; }
       else missing_push(unfilled,d.key,"RXINT");
@@ -10361,6 +10406,7 @@ function generateMonth(mode){
         const a = getA(p.id, d.key);
         if(a && a.f) return;                                   // guardia o ausencia
         if(blockedOn(p,d,"t") || !notAbsent(p,d.key) || !freeT(p,d.key) || esDiaLibre(p.id,d.key)) return;
+        if(tardeContigua(p,d.key)) return;                     // v223: nunca dos tardes seguidas
         if(weekFull(p,d.key,1)) return;
         // Sin mañana ese día: si la mañana está bloqueada (reducción), la tarde va sola; si puede
         // trabajarla, se le pone también una mañana libre (si cabe en su tope semanal).
@@ -10392,7 +10438,7 @@ function generateMonth(mode){
       const ya = state.physicians.some(p=>{const a=getA(p.id,d.key); return a&&a.m==="ALINTER";});
       if(ya) return;
       if(!hayHuecoMañana(d.key)){ missing_push(unfilled,d.key,"ALINTER (sin consulta libre)"); return; }
-      const cand = state.physicians.filter(p=> !p.noInt && !blockedOn(p,d) && notAbsent(p,d.key) && freeM(p,d.key));
+      const cand = state.physicians.filter(p=> !p.noInt && !reservaRHB(p) && !blockedOn(p,d) && notAbsent(p,d.key) && freeM(p,d.key));
       // ALINTER: al de MENOS intervencionismo total (RXINT+ALINTER) en el año.
       // Quien ya acumuló RXINT recibirá menos ALINTER, igualando la suma para todos.
       const p = pickRound(cand, mesPrimero(intvMes, intvLoad), 1, d.key);
@@ -10417,7 +10463,7 @@ function generateMonth(mode){
       const tardeEnSemana = (p,wk)=> labDays.some(dd=>isoWeek(dd.key)===wk && (getA(p.id,dd.key)||{}).t);
       const rhbtSemana = wk=> labDays.filter(dd=>isoWeek(dd.key)===wk).reduce((n,dd)=>n+G4.filter(q=>/^RHBT/.test((getA(q.id,dd.key)||{}).t||"")).length,0);
       const codLibre = dkey=>{ const u={}; state.physicians.forEach(q=>{ const a=getA(q.id,dkey); if(a&&a.t) u[a.t]=1; }); return codsT.find(c=>!u[c]) || null; };
-      const puedeT = (p,d)=> !blockedOn(p,d,"t") && notAbsent(p,d.key) && freeT(p,d.key) && !weekFull(p,d.key,1) && codLibre(d.key);
+      const puedeT = (p,d)=> !blockedOn(p,d,"t") && notAbsent(p,d.key) && freeT(p,d.key) && !weekFull(p,d.key,1) && tardeRHBok(p,d.key) && codLibre(d.key);
       let guard = 0;
       while(guard++ < 300){
         const cand = G4.filter(p=>deficit(p) >= 0.5-1e-9)
@@ -10466,7 +10512,8 @@ function generateMonth(mode){
               const tCod = getA(alto.id,dT.key).t;
               const libreT = (d)=>{ const u={}; state.physicians.forEach(q=>{ if(q===alto && d.key===dT.key) return; const x=getA(q.id,d.key); if(x&&x.t) u[x.t]=1; }); return codsT.find(c=>!u[c]) || null; };
               const dB = semana.filter(d=>d.dow!==5).sort((x,y)=> (x.key===dT.key?0:1)-(y.key===dT.key?0:1)).find(d=>{
-                if(blockedOn(bajo,d,"t") || !notAbsent(bajo,d.key)) return false;
+                if(blockedOn(bajo,d,"t") || !notAbsent(bajo,d.key) || tardeContigua(bajo,d.key)) return false;
+                if(!admiteTardeSuelta(bajo) && (d.key===dM.key || !/^RHB[12]$/.test((getA(bajo.id,d.key)||{}).m||""))) return false;   // v222
                 const a = d.key===dM.key ? null : getA(bajo.id,d.key); if(a && (a.t || a.f)) return false;
                 return !!libreT(d); });
               if(!dB) continue;
@@ -10686,7 +10733,7 @@ function generateMonth(mode){
         if(taken) return;
         // Candidatos: libres esa tarde, no bloqueados, no ausentes, SIN tarde aún esa semana.
         let cand = state.physicians.filter(pp=>
-          puedeTarde(pp,c) && (!esDeRHB(pp) || CODS_RHBT.indexOf(c)>=0) && (tieneManana(pp,d.key) || admiteTardeSuelta(pp) || blockedOn(pp,d,"m")) && !blockedOn(pp,d,"t") && notAbsent(pp,d.key) && freeT(pp,d.key) && !yaTieneTardeEsaSemana(pp.id,wk) && !weekFull(pp,d.key,1)
+          puedeTarde(pp,c) && (!esDeRHB(pp) || CODS_RHBT.indexOf(c)>=0) && (tieneManana(pp,d.key) || admiteTardeSuelta(pp) || blockedOn(pp,d,"m")) && tardeRHBok(pp,d.key) && !blockedOn(pp,d,"t") && notAbsent(pp,d.key) && freeT(pp,d.key) && !yaTieneTardeEsaSemana(pp.id,wk) && !weekFull(pp,d.key,1)
         );
         // Preferimos a quien no se pase de su objetivo de contrato.
         const within = cand.filter(pp=>!wouldExceed(pp,1));
@@ -10784,7 +10831,7 @@ function generateMonth(mode){
           const a=getA(p.id,d.key);
           if(a&&a.f) continue;
           if(esDiaLibre(p.id,d.key)) continue;
-          if(freeT(p,d.key) && (tieneManana(p,d.key) || admiteTardeSuelta(p) || blockedOn(p,d,"m")) && tardesSemanaDe(p.id,d.key)===0 && !weekFull(p,d.key,1)){
+          if(freeT(p,d.key) && (tieneManana(p,d.key) || admiteTardeSuelta(p) || blockedOn(p,d,"m")) && tardeRHBok(p,d.key) && tardesSemanaDe(p.id,d.key)===0 && !weekFull(p,d.key,1)){
             const c = freeCode(allTFor(p), d.key);
             if(!c) continue;                         // no queda ninguna consulta de tarde libre ese día
             state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{t:c});
@@ -10802,7 +10849,7 @@ function generateMonth(mode){
           const a2=getA(p.id,d.key);
           if(a2&&a2.f) continue;
           if(esDiaLibre(p.id,d.key)) continue;
-          if(freeT(p,d.key) && (tieneManana(p,d.key) || admiteTardeSuelta(p) || blockedOn(p,d,"m")) && !weekFull(p,d.key,1)){
+          if(freeT(p,d.key) && (tieneManana(p,d.key) || admiteTardeSuelta(p) || blockedOn(p,d,"m")) && tardeRHBok(p,d.key) && !weekFull(p,d.key,1)){
             const c = freeCode(allTFor(p), d.key);
             if(!c) continue;                         // no queda ninguna consulta de tarde libre ese día
             state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{t:c});
@@ -10827,7 +10874,7 @@ function generateMonth(mode){
         for(const d of labDays){
           if(d.dow===5 || blockedOn(p,d,"t") || esDiaLibre(p.id,d.key)) continue;
           const a=getA(p.id,d.key); if(a&&a.f) continue;
-          if(freeT(p,d.key) && (tieneManana(p,d.key) || admiteTardeSuelta(p) || blockedOn(p,d,"m")) && sobreTope(d.key)){
+          if(freeT(p,d.key) && (tieneManana(p,d.key) || admiteTardeSuelta(p) || blockedOn(p,d,"m")) && tardeRHBok(p,d.key) && sobreTope(d.key)){
             const c = freeCode(allTFor(p), d.key); if(!c) continue;
             state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{t:c});
             load[p.id]++; assigned++; progress=true; done=true; break;
@@ -10840,7 +10887,7 @@ function generateMonth(mode){
           for(const d of labDays){
             if(d.dow===5 || blockedOn(p,d,"t") || esDiaLibre(p.id,d.key)) continue;
             const a=getA(p.id,d.key); if(a&&a.f) continue;
-            if(!freeT(p,d.key)) continue;
+            if(!freeT(p,d.key) || !tardeRHBok(p,d.key)) continue;
             if(vuelta===0 ? (tardesSemanaDe(p.id,d.key)>0 || weekFull(p,d.key,1)) : !sobreTope(d.key)) continue;
             const c = freeCode(allTFor(p), d.key); if(!c) continue;
             state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{t:c});
