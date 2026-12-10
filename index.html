@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v226";
+const APP_VERSION = "v227";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -10315,7 +10315,11 @@ function generateMonth(mode){
   { const yP = state.year+"-", mP = state.year+"-"+pad(ui.month+1);
     entradasConFoto().forEach(([k,a0])=>{ const i=k.indexOf("|"); const pid=k.slice(0,i), dk=k.slice(i+1);
       if(dk.indexOf(yP)!==0 || dk.slice(0,7) >= mP) return;
-      const a = officialAt(pid, dk) || a0; if(a && /^RHBT/.test(a.t||"")) tardesRHBantes[pid] = (tardesRHBantes[pid]||0)+1; }); }
+      const a = officialAt(pid, dk) || a0; if(!a) return;
+      // v227: cuenta todo lo que cada uno hace con lo que le sobra: tardes de RHB e INT/RXI (si no, quien gasta su parte en INT
+      // parecía no haber tenido nada y volvía a recibir la parte más grande)
+      if(/^RHBT/.test(a.t||"")) tardesRHBantes[pid] = (tardesRHBantes[pid]||0)+1;
+      if(a.m==="ALINTER" || a.m==="RXINT") tardesRHBantes[pid] = (tardesRHBantes[pid]||0)+1; }); }
   // quien «dobla un día al mes» con tope de un turno por semana (Prieto): su tarde va fija cada mes, fuera del reparto
   const fijaMes = p=> !!p.doblaMes && !admiteTardeSuelta(p) && Math.ceil(5*weight(p)-1e-9) < 2;
   const ratioRHBT = (p, n)=> ((tardesRHBantes[p.id]||0) + n) / Math.max(0.05, weight(p));
@@ -10478,6 +10482,7 @@ function generateMonth(mode){
     const codsT = CODS_RHBT.filter(c=>AFTERNOON.some(x=>x.code===c) && !esManual(c));
     if(G4.length && codsT.length){
       const tardesRHB = {}; G4.forEach(p=>tardesRHB[p.id]=0);
+      const intvDelMes = p=> labDays.filter(d=>{ const m=(getA(p.id,d.key)||{}).m; return m==="ALINTER" || m==="RXINT"; }).length;   // v227
       const semanas = {}; labDays.filter(d=>d.dow!==5).forEach(d=>{ (semanas[isoWeek(d.key)] = semanas[isoWeek(d.key)]||[]).push(d); });
       const tardeEnSemana = (p,wk)=> labDays.some(dd=>isoWeek(dd.key)===wk && (getA(p.id,dd.key)||{}).t);
       const rhbtSemana = wk=> labDays.filter(dd=>isoWeek(dd.key)===wk).reduce((n,dd)=>n+G4.filter(q=>/^RHBT/.test((getA(q.id,dd.key)||{}).t||"")).length,0);
@@ -10489,7 +10494,7 @@ function generateMonth(mode){
       let guard = 0;
       while(guard++ < 300){
         const cand = G4.filter(p=>deficit(p) >= 0.5-1e-9)
-          .sort((x,y)=> (ratioRHBT(x,tardesRHB[x.id]) - ratioRHBT(y,tardesRHB[y.id])) || (deficit(y)-deficit(x)) || (Math.random()-0.5));   // v225: con lo del año
+          .sort((x,y)=> (ratioRHBT(x,tardesRHB[x.id]+intvDelMes(x)) - ratioRHBT(y,tardesRHB[y.id]+intvDelMes(y))) || (deficit(y)-deficit(x)) || (Math.random()-0.5));   // v225/v227: con lo del año y la INT/RXI
         let puesto = false;
         for(const p of cand){
           const wks = Object.keys(semanas).filter(wk=>!tardeEnSemana(p,wk)).sort((a,b)=> (rhbtSemana(a)-rhbtSemana(b)) || a.localeCompare(b));
@@ -10511,7 +10516,7 @@ function generateMonth(mode){
       // sus turnos, las RHB de mañana siguen cubiertas y se respetan bloqueos y una tarde por semana.
       const esRHBT = a=> !!(a && /^RHBT/.test(a.t||""));
       const nT = p=> labDays.filter(d=>esRHBT(getA(p.id,d.key))).length;
-      const ratio = (p, n)=> ratioRHBT(p, n);   // v225: con lo que lleva en el año
+      const ratio = (p, n)=> ratioRHBT(p, n + intvDelMes(p));   // v225/v227: con lo que lleva en el año y su INT/RXI del mes
       let vueltas = 0;
       while(vueltas++ < 40){
         let hecho = false;
@@ -10920,6 +10925,32 @@ function generateMonth(mode){
           }
         }
         if(done) break;
+        // 6ª vuelta (v227): consultas de mañana llenas y sin tarde posible (p. ej. por no poner dos tardes seguidas): otro que
+        // tiene una AL ese día y puede pasarse a otro día de esa semana con consulta libre (en la práctica, el viernes) se pasa,
+        // y quien le falta jornada coge esa mañana. El otro no cambia sus turnos.
+        for(const d of labDays){
+          if(d.dow===5 || hayHuecoMañana(d.key) || !freeM(p,d.key) || blockedOn(p,d) || esDiaLibre(p.id,d.key)) continue;
+          const a0=getA(p.id,d.key); if(a0&&a0.f) continue;
+          if(weekTurnos(p.id,d.key) + 1 > weekCap(p.id,d.key) + 1) continue;
+          const semana = labDays.filter(x=>isoWeek(x.key)===isoWeek(d.key) && x.key!==d.key);
+          let hecho6 = false;
+          for(const X of state.physicians){
+            if(X===p || esDeRHB(X)) continue;
+            const ax = getA(X.id,d.key)||{};
+            if(!/^AL[1-7]$/.test(ax.m||"") || (ax.t && !admiteTardeSuelta(X))) continue;
+            const F = semana.find(x=> hayHuecoMañana(x.key) && freeM(X,x.key) && !blockedOn(X,x) && notAbsent(X,x.key) && !esDiaLibre(X.id,x.key));
+            if(!F) continue;
+            const cF = freeCode(allM.filter(c=>/^AL[1-7]$/.test(c)), F.key); if(!cF) continue;
+            const cD = ax.m;
+            const nx = Object.assign({}, ax); nx.m = null;
+            if(nx.t || nx.f) state.assignments[X.id+"|"+d.key] = nx; else delete state.assignments[X.id+"|"+d.key];
+            state.assignments[X.id+"|"+F.key] = Object.assign({}, getA(X.id,F.key)||{}, {m:cF});
+            state.assignments[p.id+"|"+d.key] = Object.assign({}, getA(p.id,d.key)||{}, {m:cD});
+            load[p.id]++; assigned++; progress=true; hecho6 = true; break;
+          }
+          if(hecho6){ done = true; break; }
+        }
+        if(done) break;
         // 5ª vuelta (v218, opción a de Javier): si no le queda ninguna mañana libre (consultas llenas), una tarde
         // AUNQUE ese día no tenga mañana. Primero sin pasar de una tarde por semana ni de su tope; si no, con un turno más.
         for(const vuelta of [0,1]){
@@ -10938,6 +10969,10 @@ function generateMonth(mode){
       }
     }
   }
+
+  // v227: quien se queda corto de jornada sin solución posible (consultas llenas, sin tarde) sale en el informe del generador
+  state.physicians.forEach(p=>{ const f = deficit(p); if(f >= 0.75 && labDays.length)
+    missing_push(unfilled, labDays[0].key, "Jornada: a "+p.name+" le falta"+(Math.round(f)>1?"n ":" ")+Math.round(f)+" turno"+(Math.round(f)>1?"s":"")+" (consultas de mañana llenas y sin tarde posible); ajústalo a mano"); });
 
   // =========================================================
   // FASE 8 (v220, decisión de Javier) · MAÑANAS PARA QUIEN NO PUEDE VENIR EL VIERNES: de lunes a jueves las
