@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v224";
+const APP_VERSION = "v225";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -10309,6 +10309,16 @@ function generateMonth(mode){
   }
 
   const cuotaRHB = {};   // v223: tardes de RHB reservadas a cada uno de los de RHB (fase 2a)
+  // v225 (decisión de Javier): el reparto de tardes de RHB cuenta las que cada uno lleva en los meses anteriores
+  // del año (cómputo oficial), no solo el mes: con 3-4 tardes al mes el redondeo daba una a cada uno.
+  const tardesRHBantes = {};
+  { const yP = state.year+"-", mP = state.year+"-"+pad(ui.month+1);
+    entradasConFoto().forEach(([k,a0])=>{ const i=k.indexOf("|"); const pid=k.slice(0,i), dk=k.slice(i+1);
+      if(dk.indexOf(yP)!==0 || dk.slice(0,7) >= mP) return;
+      const a = officialAt(pid, dk) || a0; if(a && /^RHBT/.test(a.t||"")) tardesRHBantes[pid] = (tardesRHBantes[pid]||0)+1; }); }
+  // quien «dobla un día al mes» con tope de un turno por semana (Prieto): su tarde va fija cada mes, fuera del reparto
+  const fijaMes = p=> !!p.doblaMes && !admiteTardeSuelta(p) && Math.ceil(5*weight(p)-1e-9) < 2;
+  const ratioRHBT = (p, n)=> ((tardesRHBantes[p.id]||0) + n) / Math.max(0.05, weight(p));
   const reservaRHB = p=> esDeRHB(p) && (cuotaRHB[p.id]||0) > 0 && deficit(p) - (cuotaRHB[p.id]||0) < 0.5;   // no le quedan turnos fuera de su cupo de tardes
   // =========================================================
   // FASE 2a (v218, decisión de Javier) · RHB PRIMERO: cada día laborable, las dos consultas de RHB de
@@ -10338,11 +10348,12 @@ function generateMonth(mode){
         // p. ej. Prieto al 20 %), salvo que tenga «tarde suelta»: el turno reservado acababa en una AL.
         const unaSemana = p=> Math.ceil(5*weight(p) - 1e-9) < 2;
         const puedeTardes = p=> admiteTardeSuelta(p) || !unaSemana(p) || !!p.doblaMes;   // v224: «dobla un día al mes»
-        let vivos = G4.filter(p=>turnos(p)>0 && puedeTardes(p));
+        G4.filter(p=>fijaMes(p) && turnos(p)>0).forEach(p=>{ if(sobra>0){ cuotaRHB[p.id] = 1; sobra--; } });   // v225
+        let vivos = G4.filter(p=>turnos(p)>0 && puedeTardes(p) && !fijaMes(p));
         while(sobra>0 && vivos.length){
           const tot = vivos.reduce((n,p)=>n+pesos[p.id],0);
-          // al que más lejos está de su parte proporcional
-          vivos.sort((x,y)=> (cuotaRHB[x.id]/pesos[x.id]) - (cuotaRHB[y.id]/pesos[y.id]) || (pesos[y.id]-pesos[x.id]));
+          // al que más lejos está de su parte proporcional, contando lo que lleva en el año (v225)
+          vivos.sort((x,y)=> (ratioRHBT(x,cuotaRHB[x.id]) - ratioRHBT(y,cuotaRHB[y.id])) || (pesos[y.id]-pesos[x.id]));
           const p = vivos[0];
           cuotaRHB[p.id]++; sobra--;
           vivos = vivos.filter(q=> cuotaRHB[q.id] < Math.min(unaSemana(q) && !admiteTardeSuelta(q) ? 1 : maxT, turnos(q)));
@@ -10476,7 +10487,7 @@ function generateMonth(mode){
       let guard = 0;
       while(guard++ < 300){
         const cand = G4.filter(p=>deficit(p) >= 0.5-1e-9)
-          .sort((x,y)=> (tardesRHB[x.id]/Math.max(0.05,weight(x)) - tardesRHB[y.id]/Math.max(0.05,weight(y))) || (deficit(y)-deficit(x)) || (Math.random()-0.5));
+          .sort((x,y)=> (ratioRHBT(x,tardesRHB[x.id]) - ratioRHBT(y,tardesRHB[y.id])) || (deficit(y)-deficit(x)) || (Math.random()-0.5));   // v225: con lo del año
         let puesto = false;
         for(const p of cand){
           const wks = Object.keys(semanas).filter(wk=>!tardeEnSemana(p,wk)).sort((a,b)=> (rhbtSemana(a)-rhbtSemana(b)) || a.localeCompare(b));
@@ -10498,11 +10509,11 @@ function generateMonth(mode){
       // sus turnos, las RHB de mañana siguen cubiertas y se respetan bloqueos y una tarde por semana.
       const esRHBT = a=> !!(a && /^RHBT/.test(a.t||""));
       const nT = p=> labDays.filter(d=>esRHBT(getA(p.id,d.key))).length;
-      const ratio = (p, n)=> n/Math.max(0.05,weight(p));
+      const ratio = (p, n)=> ratioRHBT(p, n);   // v225: con lo que lleva en el año
       let vueltas = 0;
       while(vueltas++ < 40){
         let hecho = false;
-        const ord = G4.slice().sort((x,y)=> ratio(x,nT(x)) - ratio(y,nT(y)));
+        const ord = G4.filter(p=>!fijaMes(p)).sort((x,y)=> ratio(x,nT(x)) - ratio(y,nT(y)));
         for(const bajo of ord){
           for(const alto of ord.slice().reverse()){
             if(alto===bajo) continue;
