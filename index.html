@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v227";
+const APP_VERSION = "v228";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -9792,7 +9792,14 @@ function monthHasSchedule(mo){
   const mk = state.year+"-"+pad(mo+1);
   if(state.baseline && state.baseline[mk] && Object.keys(state.baseline[mk]).length) return true;
   const pre = mk+"-";
-  for(const k in state.assignments){ if(k.slice(k.indexOf("|")+1).indexOf(pre)===0) return true; }
+  // v228: solo cuenta si el mes está generado: alguna consulta o una guardia que no venga de un reparto. Antes bastaba
+  // cualquier celda (vacaciones, guardias de puentes/SS/Feria, EXT), y con «Cómputo desde» enero los meses sin generar
+  // (marzo-mayo de 2027) sumaban como turnos debidos: todos salían a deber y el generador llenaba de segundas tardes.
+  for(const k in state.assignments){
+    const i = k.indexOf("|"); if(k.slice(i+1).indexOf(pre)!==0 || k.slice(0,i)===EXT_ID) continue;
+    const a = state.assignments[k]; if(!a) continue;
+    if((a.m && !esManual(a.m)) || (a.t && !esManual(a.t)) || ((a.f==="URG"||a.f==="URGLV"||a.f==="URGF") && !a.rep)) return true;
+  }
   return false;
 }
 function carryBalance(p, beforeMonth, fromMonth){
@@ -11071,6 +11078,62 @@ function generateMonth(mode){
             const ax = Object.assign({}, getA(x.id,D.key)); ax.m = null;
             if(ax.t || ax.f) state.assignments[x.id+"|"+D.key] = ax; else delete state.assignments[x.id+"|"+D.key];
             state.assignments[x.id+"|"+E.key] = Object.assign({}, getA(x.id,E.key), {t:altLibre(E.key)});
+            const ay = Object.assign({}, getA(Y.id,dT.key)); ay.t = null;
+            if(ay.m || ay.f) state.assignments[Y.id+"|"+dT.key] = ay; else delete state.assignments[Y.id+"|"+dT.key];
+            state.assignments[Y.id+"|"+D.key] = Object.assign({}, getA(Y.id,D.key)||{}, {m:cD});
+            hecho = true; break;
+          }
+          if(hecho) break;
+        }
+        if(hecho) break;
+      }
+      if(!hecho) break;
+    }
+  }
+
+  // =========================================================
+  // FASE 9b (v228, decisión de Javier) · IGUALAR LAS TARDES DEL AÑO entre quienes no son de RHB, en proporción a la
+  // jornada. Quien va por encima (p. ej. Lobo, que solo pasa AL y recibe sus mañanas al final) coge la AL de mañana de
+  // quien va por debajo un día en que puede venir, y este hace a cambio una tarde otro día de esa semana en que ya tiene
+  // mañana. Solo se mueven tardes que no son de su día preferido. Nadie cambia sus turnos; nunca viernes, nunca dos tardes
+  // seguidas, una por semana.
+  // =========================================================
+  {
+    const esT = a=> !!(a && a.t && !esManual(a.t));
+    const grupo = state.physicians.filter(p=>!esDeRHB(p) && weight(p) > 0);
+    const antes = {};
+    { const yP = state.year+"-", mP = state.year+"-"+pad(ui.month+1);
+      entradasConFoto().forEach(([k,a0])=>{ const i=k.indexOf("|"); const pid=k.slice(0,i), dk=k.slice(i+1);
+        if(dk.indexOf(yP)!==0 || dk.slice(0,7) >= mP) return; const a = officialAt(pid, dk) || a0; if(esT(a)) antes[pid] = (antes[pid]||0)+1; }); }
+    const tardesAño = p=> (antes[p.id]||0) + labDays.filter(d=>esT(getA(p.id,d.key))).length;
+    const ratioT = (p, mas)=> (tardesAño(p) + (mas||0)) / Math.max(0.05, weight(p));
+    const semanaDe = dkey=>{ const lun = mondayOf(dkey); const ks=[];
+      for(let i=0;i<5;i++){ const x=new Date(lun); x.setDate(lun.getDate()+i); const k=keyOf(x.getFullYear(),x.getMonth(),x.getDate()); if(!hsetGlobal.has(k)) ks.push(k); } return ks; };
+    const codsALT = AFTERNOON.map(c=>c.code).filter(c=>/^ALT[1-5]$/.test(c));
+    const altLibre = dkey=>{ const u={}; state.physicians.forEach(q=>{ const x=getA(q.id,dkey); if(x&&x.t) u[x.t]=1; }); return codsALT.find(c=>!u[c]) || null; };
+    let vueltas = 0;
+    while(vueltas++ < 300){
+      let hecho = false;
+      const ys = grupo.filter(p=>labDays.some(d=>esT(getA(p.id,d.key)) && !tardePreferida(p,d.dow))).sort((a,b)=> ratioT(b) - ratioT(a));
+      const xs = grupo.slice().sort((a,b)=> ratioT(a) - ratioT(b));
+      for(const Y of ys){
+        for(const X of xs){
+          if(X===Y || !(ratioT(Y,-1) >= ratioT(X,1) - 1e-9)) continue;     // solo si sigue quedando por encima o igual: no se invierte
+          for(const dT of labDays.filter(d=>esT(getA(Y.id,d.key)) && !tardePreferida(Y,d.dow))){
+            const wk = isoWeek(dT.key);
+            const D = labDays.filter(d=>isoWeek(d.key)===wk).concat(labDays.filter(d=>isoWeek(d.key)!==wk)).find(d=> d.dow!==5 &&
+                /^AL[1-7]$/.test((getA(X.id,d.key)||{}).m||"") && !(getA(X.id,d.key)||{}).t && !(getA(X.id,d.key)||{}).f &&
+                freeM(Y,d.key) && !blockedOn(Y,d) && notAbsent(Y,d.key) && (isoWeek(d.key)===wk || !weekFull(Y,d.key,1)) &&
+                !semanaDe(d.key).some(k=>esT(getA(X.id,k))));
+            if(!D) continue;
+            const E = labDays.filter(d=>isoWeek(d.key)===isoWeek(D.key) && d.key!==D.key && d.dow!==5).find(d=>{
+              const a=getA(X.id,d.key); if(!a || !a.m || a.t || a.f) return false;
+              return !blockedOn(X,d,"t") && notAbsent(X,d.key) && !tardeContigua(X,d.key) && !!altLibre(d.key); });
+            if(!E) continue;
+            const cD = getA(X.id,D.key).m;
+            const ax = Object.assign({}, getA(X.id,D.key)); ax.m = null;
+            if(ax.t || ax.f) state.assignments[X.id+"|"+D.key] = ax; else delete state.assignments[X.id+"|"+D.key];
+            state.assignments[X.id+"|"+E.key] = Object.assign({}, getA(X.id,E.key), {t:altLibre(E.key)});
             const ay = Object.assign({}, getA(Y.id,dT.key)); ay.t = null;
             if(ay.m || ay.f) state.assignments[Y.id+"|"+dT.key] = ay; else delete state.assignments[Y.id+"|"+dT.key];
             state.assignments[Y.id+"|"+D.key] = Object.assign({}, getA(Y.id,D.key)||{}, {m:cD});
