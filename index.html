@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v220";
+const APP_VERSION = "v221";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -8649,6 +8649,52 @@ function extResumenMes(y, mo){
   for(let d=1; d<=dim; d++){ const k = keyOf(y,mo,d); if(extGuardiaEn(k)) cob.push(k); if(c.excepciones[k]) exc[k] = c.excepciones[k]; }
   return {activa: extMesActivo(y, mo), periodos: c.periodos, ancla: c.ancla, patron: c.patron, excepciones: exc, coberturas: cob, urgf: extUrgfMes(y, mo)};
 }
+// ---- v221 (decisión de Javier) · ADM FIJO POR TURNOS: un día de la semana, un ADM de mañana que se van
+// turnando varias personas (una semana cada una, en el orden de la lista; p. ej. jueves Ríos / González).
+// Lo pone el generador (marca admRot) antes de guardias y consultas; cuenta como turno y no ocupa consulta.
+function admRotCfg(){
+  const c = (state.settings && state.settings.admRot) || {};
+  const dow = [1,2,3,4,5].indexOf(Number(c.dow))>=0 ? Number(c.dow) : 4;
+  let ancla = /^\d{4}-\d{2}-\d{2}$/.test(c.ancla||"") ? c.ancla : "";
+  if(!ancla){ for(let d=1; d<=7; d++){ const dt=new Date(state.year, ui.month, d); if(dt.getDay()===dow){ ancla=keyOf(dt.getFullYear(),dt.getMonth(),dt.getDate()); break; } } }
+  const ids = state.physicians.map(p=>p.id);
+  return {activo: c.activo===true, dow, ancla, pids: (Array.isArray(c.pids)?c.pids:[]).filter(id=>ids.indexOf(id)>=0)};
+}
+function admRotGuardar(c){ state.settings.admRot = c; save(); }
+// Persona a la que le toca el ADM ese día (o null)
+function admRotQuien(dk, c){
+  c = c || admRotCfg();
+  if(!c.activo || !c.pids.length) return null;
+  const dt = new Date(dk+"T12:00:00"); if(dt.getDay()!==c.dow || dk < c.ancla) return null;
+  const lunes = x=>{ const y=new Date(x.getTime()); y.setDate(y.getDate()-((y.getDay()+6)%7)); y.setHours(12,0,0,0); return y; };
+  const sem = Math.round((lunes(dt) - lunes(new Date(c.ancla+"T12:00:00"))) / (7*864e5));
+  return c.pids[((sem % c.pids.length) + c.pids.length) % c.pids.length];
+}
+function viewAdmRotConfig(){
+  if(MODE!=="editor") return '';
+  const c = admRotCfg();
+  const est = 'padding:6px;border:1px solid var(--slate-300);border-radius:6px;font-size:13px';
+  const DIAS = [[1,"lunes"],[2,"martes"],[3,"miércoles"],[4,"jueves"],[5,"viernes"]];
+  const nom = id=> esc((state.physicians.find(p=>p.id===id)||{}).name||"");
+  let h = '<div class="card" id="card-admrot"><h2>ADM fijo por turnos</h2>'+
+    '<p class="muted" style="margin-top:2px;font-size:13px">Un día de la semana, un ADM de mañana que se van turnando varias personas: una semana cada una, en el orden de la lista. '+
+    'El generador lo pone antes que las guardias y las consultas; cuenta como turno y no ocupa consulta. Si ese día la persona tiene vacaciones, permiso, no disponibilidad, bloqueo o guardia fija, esa semana no se pone.</p>'+
+    '<label class="row" style="margin-top:10px;font-size:14px;cursor:pointer;gap:6px"><input type="checkbox" data-field="admrot-activo"'+(c.activo?" checked":"")+'> Activado</label>'+
+    '<div class="row" style="gap:8px;margin-top:8px;align-items:center;flex-wrap:wrap"><span class="tiny">Día</span>'+
+      '<select data-field="admrot-dow" style="'+est+'">'+DIAS.map(([v,t])=>'<option value="'+v+'"'+(v===c.dow?" selected":"")+'>'+t+'</option>').join("")+'</select>'+
+      '<span class="tiny">desde la semana del</span><input type="date" data-field="admrot-ancla" value="'+esc(c.ancla)+'" style="'+est+'"></div>'+
+    '<p class="tiny" style="margin-top:10px">Quiénes y en qué orden (el primero hace la semana de inicio)</p>'+
+    '<div style="margin-top:4px">'+state.physicians.map(p=>{ const i=c.pids.indexOf(p.id);
+      return '<label style="display:inline-flex;align-items:center;gap:4px;margin:3px 10px 3px 0;font-size:13px;cursor:pointer"><input type="checkbox" data-field="admrot-pid" data-pid="'+p.id+'"'+(i>=0?" checked":"")+'> '+esc(p.name)+(i>=0?' <b>('+(i+1)+')</b>':'')+'</label>'; }).join("")+'</div>';
+  if(c.activo && c.pids.length){
+    const y=state.year, mo=ui.month, dim=new Date(y,mo+1,0).getDate(); const chips=[];
+    for(let d=1; d<=dim; d++){ const k=keyOf(y,mo,d); const id=admRotQuien(k,c); if(!id || holidayMap()[k]) continue;
+      chips.push('<span style="display:inline-block;margin:2px;padding:3px 6px;border-radius:6px;font-size:12px;background:var(--slate-100)">'+d+' · '+nom(id)+'</span>'); }
+    h += '<p class="tiny" style="margin-top:10px">'+MONTHS[mo]+' '+y+'</p><div style="margin-top:4px">'+(chips.join("")||'<span class="muted" style="font-size:12px">Ninguno este mes.</span>')+'</div>'+
+      '<p class="muted" style="font-size:12px;margin-top:4px">Se aplica al generar o regenerar el mes.</p>';
+  }
+  return h + '</div>';
+}
 function viewExtConfig(){
   if(MODE!=="editor") return '';
   const c = extCfg();
@@ -8839,6 +8885,7 @@ function viewEquipo(){
       (L[PID_AVISOS_ADMVO] ? ' Administración: ✓.' : ' Administración: aún no.')+'</p></div>';
   }
   html += viewExtConfig();
+  html += viewAdmRotConfig();
   html += viewCupoPermisos();
   return html;
 }
@@ -9911,6 +9958,11 @@ function generateMonth(mode){
         const k=p.id+"|"+d.key; const a=state.assignments[k];
         if(!a) return;
         if(a.rep) return;                            // v183: guardia de un reparto publicado: no se toca
+        if(a.admRot){                                // v221: ADM fijo por turnos: lo vuelve a poner la fase 0b
+          const t = esManual(a.t) ? a.t : null;
+          if(t) state.assignments[k] = {m:null, t, f:null}; else delete state.assignments[k];
+          cleared++; return;
+        }
         if(esManual(a.m) || esManual(a.t)){
           // Tráfico y ADM se asignan a mano: se conservan al regenerar
           const c = {m: esManual(a.m)?a.m:null, t: esManual(a.t)?a.t:null, f:null};
@@ -10166,6 +10218,20 @@ function generateMonth(mode){
         load[p.id] += 2;            // v213: la guardia fija también cuenta 2 turnos (antes no sumaba y se le daban turnos de más)
         assigned++;
       });
+    });
+  }
+
+  // =========================================================
+  // FASE 0b (v221) · ADM FIJO POR TURNOS (Equipo → «ADM fijo por turnos»): antes de guardias y consultas.
+  // =========================================================
+  {
+    const cA = admRotCfg();
+    if(cA.activo && cA.pids.length) labDays.forEach(d=>{
+      const pid = admRotQuien(d.key, cA); if(!pid) return;
+      const p = state.physicians.find(x=>x.id===pid); if(!p) return;
+      if(!freeM(p,d.key) || !notAbsent(p,d.key) || blockedOn(p,d)) return;
+      state.assignments[p.id+"|"+d.key] = Object.assign({}, getA(p.id,d.key)||{}, {m:"ADM", admRot:true});
+      load[p.id]++; assigned++;
     });
   }
 
@@ -12650,6 +12716,10 @@ document.addEventListener("change", e=>{
     if(pe){ pe[field==="ext-desde"?"desde":"hasta"] = el.value || ""; extGuardar(c); render(); }
   }
   else if(field==="ext-ancla"){ if(/^\d{4}-\d{2}-\d{2}$/.test(el.value)){ const c = extCfg(); c.ancla = el.value; extGuardar(c); render(); } }
+  else if(field==="admrot-activo"){ const c = admRotCfg(); c.activo = el.checked; admRotGuardar(c); render(); }
+  else if(field==="admrot-dow"){ const c = admRotCfg(); c.dow = Number(el.value); admRotGuardar(c); render(); }
+  else if(field==="admrot-ancla"){ if(/^\d{4}-\d{2}-\d{2}$/.test(el.value)){ const c = admRotCfg(); c.ancla = el.value; admRotGuardar(c); render(); } }
+  else if(field==="admrot-pid"){ const c = admRotCfg(); const id = el.dataset.pid; c.pids = c.pids.filter(x=>x!==id); if(el.checked) c.pids.push(id); admRotGuardar(c); render(); }
   else if(field==="ext-pat"){ const c = extCfg(); c.patron[Number(el.dataset.s)][Number(el.dataset.d)] = el.value==="EXT" ? "EXT" : "APL"; extGuardar(c); render(); }
   else if(field==="ext-exc-fecha"){ (ui.extNueva = ui.extNueva || {}).fecha = el.value; }
   else if(field==="ext-exc-quien"){ (ui.extNueva = ui.extNueva || {}).quien = el.value; }
