@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v228";
+const APP_VERSION = "v229";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -6873,6 +6873,19 @@ function repMigrar196(){
   if(!pu || pu.mig196) return false;
   if((pu.orden||[]).indexOf(EXT_ID)>=0){ pu.orden = pu.orden.filter(x=>x!==EXT_ID); repAnotarOrden(pu, "URG solo tiene sus coberturas fijas y sale del orden"); }
   pu.mig196 = true;
+  return true;
+}
+// v229 (petición de Javier): festivos de 2028 (nacionales, Andalucía y locales de Sevilla calculados por la Pascua:
+// viernes de Feria = Pascua + 19 días, Corpus = Pascua + 60). Se añaden una sola vez al abrir el coordinador
+// (marca settings.festivos2028) y se publican solos; no duplica ni toca los que ya haya.
+const FESTIVOS_2028 = [["2028-01-01","Año nuevo"],["2028-01-06","REYES"],["2028-02-28","DIA ANDALUCIA"],["2028-04-13","JUEVES SANTO"],
+  ["2028-04-14","VIERNES SANTO"],["2028-05-01","Día del trabajo"],["2028-05-05","Feria sevilla"],["2028-06-15","Corpus"],["2028-08-15","Asunción virgen"],
+  ["2028-10-12","Hispanidad"],["2028-11-01","Los santos"],["2028-12-06","Constitución"],["2028-12-08","Inmaculada"],["2028-12-25","Navidad"]];
+function festivosMigrar2028(){
+  if(MODE!=="editor" || !estaAutenticado() || !state.settings || state.settings.festivos2028) return false;
+  const ya = new Set((state.holidays||[]).map(h=>h.date));
+  FESTIVOS_2028.forEach(([d,n])=>{ if(!ya.has(d)) state.holidays.push({date:d, name:n}); });
+  state.settings.festivos2028 = true;
   return true;
 }
 // El coordinador crea los repartos de 2027 la primera vez que abre Peticiones
@@ -13123,7 +13136,7 @@ async function boot(){
   ARRANCANDO = false;
   if(NEWER) setSave("⚠ Hay una versión más reciente publicada");
   // v191: en edición, si hay una versión más nueva se carga o se junta sola
-  if(repMigrar195() | repMigrar196()){ save(); }     // v195-v196: URG fuera de los órdenes de los repartos (se publica sola)
+  if(repMigrar195() | repMigrar196() | festivosMigrar2028()){ save(); }     // v195-v196: URG fuera de los órdenes de los repartos; v229: festivos de 2028 (se publica sola)
   if(MODE==="editor") setTimeout(()=>{ pendCargarServidor().then(()=>{ try{ renderNav(); }catch(e){} }); }, 4000);   // v194: para la cuenta de pendientes
   if(MODE==="editor" && NEWER){ NEWER = false; sincronizarCoord().then(sy=>{ if(sy.estado==="fusionado") schedulePublish(); }); }
   // v177: la copia diaria se hace al abrir la aplicación (antes solo al entrar en Solicitudes),
