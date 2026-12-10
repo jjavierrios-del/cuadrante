@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v229";
+const APP_VERSION = "v230";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -11698,7 +11698,7 @@ document.addEventListener("click", e=>{
           if(!ok){ window.alert("Contraseña incorrecta."); setSave("Solo consulta"); return; }
           marcarAutenticado();
           MODE="editor"; render();
-          prepararPublicacion(intento);    // deja el dispositivo listo para publicar
+          prepararPublicacion(intento).then(()=>{ if(festivosMigrar2028()){ save(); render(); } });    // deja el dispositivo listo para publicar; v230: festivos 2028 al entrar
         });
         });
         break;
@@ -11713,7 +11713,7 @@ document.addEventListener("click", e=>{
           if(!ok){ window.alert("Contraseña incorrecta."); setSave("Solo consulta"); return; }
           marcarAutenticado();
           MODE="editor"; render();
-          prepararPublicacion(intentoS);
+          prepararPublicacion(intentoS).then(()=>{ if(festivosMigrar2028()){ save(); render(); } });   // v230: festivos 2028 al entrar
         });
         });
         break;
