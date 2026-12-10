@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v230";
+const APP_VERSION = "v232";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -10343,6 +10343,13 @@ function generateMonth(mode){
   // quien «dobla un día al mes» con tope de un turno por semana (Prieto): su tarde va fija cada mes, fuera del reparto
   const fijaMes = p=> !!p.doblaMes && !admiteTardeSuelta(p) && Math.ceil(5*weight(p)-1e-9) < 2;
   const ratioRHBT = (p, n)=> ((tardesRHBantes[p.id]||0) + n) / Math.max(0.05, weight(p));
+  // v232 (decisión de Javier): INT y RXI SIMÉTRICAS entre los de RHB (González, Pons, Rodríguez): el sobrante se reparte
+  // primero a quien menos INT/RXI lleva en el año, por igual (sin mirar la jornada); en empate, como antes.
+  const intvAntesRHB = {};
+  { const yP = state.year+"-", mP = state.year+"-"+pad(ui.month+1);
+    entradasConFoto().forEach(([k,a0])=>{ const i=k.indexOf("|"); const pid=k.slice(0,i), dk=k.slice(i+1);
+      if(dk.indexOf(yP)!==0 || dk.slice(0,7) >= mP) return; const a = officialAt(pid, dk) || a0;
+      if(a && (a.m==="ALINTER" || a.m==="RXINT")) intvAntesRHB[pid] = (intvAntesRHB[pid]||0)+1; }); }
   // v226 (opción A de Javier): la INT y la RXI ya NO respetan esta reserva: lo que les sobra a los de RHB tras cubrir las RHB
   // de mañana va primero a intervencionismo (en el reparto equitativo de todos), y las tardes de RHB se quedan con lo que reste.
   const reservaRHB = p=> esDeRHB(p) && (cuotaRHB[p.id]||0) > 0 && deficit(p) - (cuotaRHB[p.id]||0) < 0.5;   // (sin uso desde la v226)
@@ -10379,7 +10386,7 @@ function generateMonth(mode){
         while(sobra>0 && vivos.length){
           const tot = vivos.reduce((n,p)=>n+pesos[p.id],0);
           // al que más lejos está de su parte proporcional, contando lo que lleva en el año (v225)
-          vivos.sort((x,y)=> (ratioRHBT(x,cuotaRHB[x.id]) - ratioRHBT(y,cuotaRHB[y.id])) || (pesos[y.id]-pesos[x.id]));
+          vivos.sort((x,y)=> (((intvAntesRHB[x.id]||0)+cuotaRHB[x.id]) - ((intvAntesRHB[y.id]||0)+cuotaRHB[y.id])) || (ratioRHBT(x,cuotaRHB[x.id]) - ratioRHBT(y,cuotaRHB[y.id])) || (pesos[y.id]-pesos[x.id]));   // v232
           const p = vivos[0];
           cuotaRHB[p.id]++; sobra--;
           vivos = vivos.filter(q=> cuotaRHB[q.id] < Math.min(unaSemana(q) && !admiteTardeSuelta(q) ? 1 : maxT, turnos(q)));
@@ -11103,6 +11110,20 @@ function generateMonth(mode){
       if(!hecho) break;
     }
   }
+
+  // v231: si a uno de los de RHB le ha tocado una AL como último recurso (las dos RHB de ese día ya estaban cubiertas),
+  // la cambia por la INT o la RXI que ese día tenga alguien que no es de RHB (p. ej. González el viernes 1-9-2028 con
+  // Ríos en INT). Ninguno cambia sus turnos.
+  state.physicians.filter(esDeRHB).forEach(p=>{
+    labDays.forEach(d=>{
+      const a = getA(p.id,d.key); if(!a || !/^AL[1-7]$/.test(a.m||"")) return;
+      const q = state.physicians.find(x=>x!==p && !esDeRHB(x) && (((getA(x.id,d.key)||{}).m==="ALINTER" && !p.noInt) || ((getA(x.id,d.key)||{}).m==="RXINT" && !p.noRxint)));
+      if(!q) return;
+      const cq = getA(q.id,d.key).m;
+      state.assignments[q.id+"|"+d.key] = Object.assign({}, getA(q.id,d.key), {m:a.m});
+      state.assignments[p.id+"|"+d.key] = Object.assign({}, a, {m:cq});
+    });
+  });
 
   // =========================================================
   // FASE 9b (v228, decisión de Javier) · IGUALAR LAS TARDES DEL AÑO entre quienes no son de RHB, en proporción a la
