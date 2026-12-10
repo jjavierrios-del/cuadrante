@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v223";
+const APP_VERSION = "v224";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -8832,6 +8832,8 @@ function viewEquipo(){
         '<button class="dowbtn'+(CUST.lista[p.id]?" on":"")+'" style="width:auto;padding:0 8px'+(CUST.lista[p.id]?";background:#7c3aed;border-color:#7c3aed":"")+'" data-action="toggle-custodia" data-pid="'+p.id+'">'+(CUST.lista[p.id]?"Sí":"No")+'</button>' : '')+
       '<span class="tiny" style="margin-left:10px;margin-right:2px" title="¿Puede tener tarde sin consulta esa mañana?">Tarde suelta:</span>'+
       '<button class="dowbtn'+(p.tardeSuelta?" on":"")+'" style="width:auto;padding:0 8px'+(p.tardeSuelta?";background:var(--teal-700);border-color:var(--teal-700)":"")+'" data-action="toggle-tsuelta" data-pid="'+p.id+'">'+(p.tardeSuelta?"Sí":"No")+'</button>'+
+      ((p.pref==="RHB1"||p.pref==="RHB2") ? '<span class="tiny" style="margin-left:10px;margin-right:2px" title="Para quien solo puede un turno por semana (p. ej. 20 %): un día al mes hace mañana y tarde de RHB y otro de ese mes no viene; sus turnos del mes no cambian.">Dobla un día al mes:</span>'+
+        '<button class="dowbtn'+(p.doblaMes?" on":"")+'" style="width:auto;padding:0 8px'+(p.doblaMes?";background:var(--teal-700);border-color:var(--teal-700)":"")+'" data-action="toggle-doblames" data-pid="'+p.id+'">'+(p.doblaMes?"Sí":"No")+'</button>' : '')+
       '<span class="tiny" style="margin-left:10px;margin-right:2px" title="Día de la semana en que prefiere quedarse por la tarde">Tarde pref.:</span>'+
       '<select data-field="tarde-pref" data-pid="'+p.id+'" style="padding:3px 6px;border:1px solid var(--slate-300);border-radius:8px;font-size:12px">'+
         '<option value="">—</option>'+
@@ -10334,7 +10336,8 @@ function generateMonth(mode){
         const pesos = {}; G4.forEach(p=>{ pesos[p.id]=weight(p); cuotaRHB[p.id]=0; });
         // v223: sin cupo de tardes para quien no puede hacer mañana y tarde el mismo día (tope de 1 turno por semana,
         // p. ej. Prieto al 20 %), salvo que tenga «tarde suelta»: el turno reservado acababa en una AL.
-        const puedeTardes = p=> admiteTardeSuelta(p) || Math.ceil(5*weight(p) - 1e-9) >= 2;
+        const unaSemana = p=> Math.ceil(5*weight(p) - 1e-9) < 2;
+        const puedeTardes = p=> admiteTardeSuelta(p) || !unaSemana(p) || !!p.doblaMes;   // v224: «dobla un día al mes»
         let vivos = G4.filter(p=>turnos(p)>0 && puedeTardes(p));
         while(sobra>0 && vivos.length){
           const tot = vivos.reduce((n,p)=>n+pesos[p.id],0);
@@ -10342,7 +10345,7 @@ function generateMonth(mode){
           vivos.sort((x,y)=> (cuotaRHB[x.id]/pesos[x.id]) - (cuotaRHB[y.id]/pesos[y.id]) || (pesos[y.id]-pesos[x.id]));
           const p = vivos[0];
           cuotaRHB[p.id]++; sobra--;
-          vivos = vivos.filter(q=> cuotaRHB[q.id] < Math.min(maxT, turnos(q)));
+          vivos = vivos.filter(q=> cuotaRHB[q.id] < Math.min(unaSemana(q) && !admiteTardeSuelta(q) ? 1 : maxT, turnos(q)));
           if(!tot) break;
         }
       }
@@ -10466,7 +10469,10 @@ function generateMonth(mode){
       const tardeEnSemana = (p,wk)=> labDays.some(dd=>isoWeek(dd.key)===wk && (getA(p.id,dd.key)||{}).t);
       const rhbtSemana = wk=> labDays.filter(dd=>isoWeek(dd.key)===wk).reduce((n,dd)=>n+G4.filter(q=>/^RHBT/.test((getA(q.id,dd.key)||{}).t||"")).length,0);
       const codLibre = dkey=>{ const u={}; state.physicians.forEach(q=>{ const a=getA(q.id,dkey); if(a&&a.t) u[a.t]=1; }); return codsT.find(c=>!u[c]) || null; };
-      const puedeT = (p,d)=> !blockedOn(p,d,"t") && notAbsent(p,d.key) && freeT(p,d.key) && !weekFull(p,d.key,1) && tardeRHBok(p,d.key) && codLibre(d.key);
+      // v224: quien «dobla un día al mes» puede pasar una vez al mes de su tope semanal para hacer mañana y tarde
+      const doblaOk = (p,d)=> !!p.doblaMes && !admiteTardeSuelta(p) && Math.ceil(5*weight(p)-1e-9) < 2 && !labDays.some(x=>x.key!==d.key && esRHBTde(p,x.key) && weekTurnos(p.id,x.key) > weekCap(p.id,x.key));
+      const esRHBTde = (p,k)=> /^RHBT/.test((getA(p.id,k)||{}).t||"");
+      const puedeT = (p,d)=> !blockedOn(p,d,"t") && notAbsent(p,d.key) && freeT(p,d.key) && (!weekFull(p,d.key,1) || doblaOk(p,d)) && tardeRHBok(p,d.key) && codLibre(d.key);
       let guard = 0;
       while(guard++ < 300){
         const cand = G4.filter(p=>deficit(p) >= 0.5-1e-9)
@@ -10562,8 +10568,9 @@ function generateMonth(mode){
         // candidato global: el que MENOS ORT lleva en el año (desempate aleatorio), que la pueda hacer
         const elegibles = state.physicians.filter(p=>!p.noOrt);
         if(!elegibles.length) break;
-        const minY = Math.min.apply(null, elegibles.map(p=>ortYear[p.id]));
-        const conMenos = elegibles.filter(p=>ortYear[p.id]===minY).sort(()=>Math.random()-0.5);
+        // v224: de menos a más ORT en el año; si los que menos llevan no pueden, se prueba con los siguientes
+        // (antes se paraba y en agosto de 2027 quedaban 0 de 2)
+        const conMenos = elegibles.map(p=>[p, Math.random()]).sort((x,y)=> (ortYear[x[0].id]-ortYear[y[0].id]) || (x[1]-y[1])).map(x=>x[0]);
         let colocada=false;
         for(const p of conMenos){
           // buscar un día laborable con su mañana libre y sin ORT ese día
@@ -10605,8 +10612,24 @@ function generateMonth(mode){
       const wdays = weeks[wk];
       let have=0;
       wdays.forEach(d=>state.physicians.forEach(p=>{ const a=getA(p.id,d.key); if(a&&a.m==="ALRU") have++; }));
+      // v224: la semana partida entre dos meses cuenta entera. Si la otra parte ya está generada, lo que tenga
+      // cuenta para el objetivo; si no, el objetivo se reparte según los laborables de cada mes.
+      let objetivo = alruTarget;
+      {
+        const lun = mondayOf(wdays[0].key); const fuera = [];
+        for(let i=0;i<5;i++){ const x=new Date(lun); x.setDate(lun.getDate()+i); const k=keyOf(x.getFullYear(),x.getMonth(),x.getDate());
+          if(!hsetGlobal.has(k) && !wdays.some(d=>d.key===k)) fuera.push(k); }
+        if(fuera.length){
+          const generada = fuera.some(k=>state.physicians.some(p=>{ const a=getA(p.id,k); return a && a.m && !esManual(a.m); }));
+          if(generada){
+            const yaFuera = fuera.reduce((n,k)=>n+state.physicians.filter(p=>(getA(p.id,k)||{}).m==="ALRU").length, 0);
+            objetivo = Math.max(0, alruTarget - yaFuera);
+            fuera.forEach(k=>state.physicians.forEach(p=>{ if((getA(p.id,k)||{}).m==="ALRU") alruWk[p.id][wk]=(alruWk[p.id][wk]||0)+1; }));
+          } else objetivo = Math.round(alruTarget * wdays.length / (wdays.length + fuera.length));
+        }
+      }
 
-      while(have<alruTarget){
+      while(have<objetivo){
         // De TODOS los (día,persona) válidos esta semana, elegir la persona con MENOS ALRU en el año.
         // Prioridad absoluta a alruLoad; desempate por menor carga total y azar. Recorremos primero
         // por persona (elegimos quién) y luego le buscamos un día libre.
@@ -10645,7 +10668,7 @@ function generateMonth(mode){
         load[p.id]++; assigned++; have++;
         alruLoad[p.id]++; alruWk[p.id][wk]=(alruWk[p.id][wk]||0)+1;
       }
-      if(have<alruTarget) missing_push(unfilled, wdays[0].key, "ALRU semana: "+have+"/"+alruTarget);
+      if(have<objetivo) missing_push(unfilled, wdays[0].key, "ALRU semana: "+have+"/"+objetivo);
     });
   }
 
@@ -10943,6 +10966,65 @@ function generateMonth(mode){
             // Y: coge la mañana del día D y deja la tarde
             const aT = Object.assign({}, getA(Y.id,dT.key)); aT.t = null;
             if(aT.m || aT.f) state.assignments[Y.id+"|"+dT.key] = aT; else delete state.assignments[Y.id+"|"+dT.key];
+            state.assignments[Y.id+"|"+D.key] = Object.assign({}, getA(Y.id,D.key)||{}, {m:cD});
+            hecho = true; break;
+          }
+          if(hecho) break;
+        }
+        if(hecho) break;
+      }
+      if(!hecho) break;
+    }
+  }
+
+  // =========================================================
+  // FASE 9 (v224, decisión de Javier) · SEGUNDAS TARDES: si alguien (no de RHB) tiene dos tardes en una semana
+  // (p. ej. Bravo, 100 % sin viernes), coge la AL de mañana de lunes a jueves de quien menos tardes lleva en
+  // proporción a su jornada (Lobo, Galiana, Suárez, Ríos…), que hace a cambio una tarde otro día de esa semana en
+  // que ya tiene mañana. Se respeta su tarde preferida, nunca viernes, nunca dos tardes seguidas, una por semana.
+  // Nadie cambia sus turnos.
+  // =========================================================
+  {
+    const esT = a=> !!(a && a.t && !esManual(a.t));
+    const tardesMes = p=> labDays.filter(d=>esT(getA(p.id,d.key))).length;
+    const codsALT = AFTERNOON.map(c=>c.code).filter(c=>/^ALT[1-5]$/.test(c));
+    const altLibre = dkey=>{ const u={}; state.physicians.forEach(q=>{ const x=getA(q.id,dkey); if(x&&x.t) u[x.t]=1; }); return codsALT.find(c=>!u[c]) || null; };
+    let vueltas = 0;
+    while(vueltas++ < 200){
+      let hecho = false;
+      // la semana entera (también los días del mes de al lado, si ya están generados); solo se cambian días de este mes
+      const semanaEntera = wk=>{ const d0 = labDays.find(d=>isoWeek(d.key)===wk); const lun = mondayOf(d0.key); const ks=[];
+        for(let i=0;i<5;i++){ const x=new Date(lun); x.setDate(lun.getDate()+i); const k=keyOf(x.getFullYear(),x.getMonth(),x.getDate()); if(!hsetGlobal.has(k)) ks.push(k); } return ks; };
+      for(const Y of state.physicians.filter(p=>!esDeRHB(p))){
+        const wks = {}; labDays.forEach(d=>{ wks[isoWeek(d.key)] = 1; });
+        for(const wk of Object.keys(wks)){
+          const todas = semanaEntera(wk).filter(k=>esT(getA(Y.id,k)));
+          if(todas.length < 2) continue;
+          const mias = labDays.filter(d=>isoWeek(d.key)===wk && esT(getA(Y.id,d.key)));
+          const dT = mias.find(d=>!tardePreferida(Y,d.dow)) || (mias.length > 1 ? mias[mias.length-1] : null);   // la que no es su día preferido
+          if(!dT) continue;
+          // la mañana que coge puede ser de esa semana o de otra del mes en que le quede hueco (recupera ahí lo que le faltó)
+          const X = state.physicians.filter(q=>q!==Y && !esDeRHB(q))
+            .sort((a,b)=> (tardesMes(a)/Math.max(0.05,weight(a)) - tardesMes(b)/Math.max(0.05,weight(b))) || (Math.random()-0.5));
+          for(const x of X){
+            // mañana de x (AL, lunes a jueves) que Y puede hacer
+            const D = labDays.filter(d=>isoWeek(d.key)===wk).concat(labDays.filter(d=>isoWeek(d.key)!==wk)).find(d=> d.dow!==5 &&
+                                     /^AL[1-7]$/.test((getA(x.id,d.key)||{}).m||"") && !(getA(x.id,d.key)||{}).t &&
+                                     freeM(Y,d.key) && !blockedOn(Y,d) && notAbsent(Y,d.key) && (isoWeek(d.key)===wk || !weekFull(Y,d.key,1)) &&
+                                     !semanaEntera(isoWeek(d.key)).some(k=>esT(getA(x.id,k))));
+            if(!D) continue;
+            const semana = labDays.filter(d=>isoWeek(d.key)===isoWeek(D.key));
+            // tarde para x otro día de esa semana en que tiene mañana
+            const E = semana.filter(d=>d.key!==D.key && d.dow!==5).sort((a,b)=>(tardePreferida(x,b.dow)?1:0)-(tardePreferida(x,a.dow)?1:0)).find(d=>{
+              const a=getA(x.id,d.key); if(!a || !a.m || a.t || a.f) return false;
+              return !blockedOn(x,d,"t") && notAbsent(x,d.key) && !tardeContigua(x,d.key) && !!altLibre(d.key); });
+            if(!E) continue;
+            const cD = getA(x.id,D.key).m;
+            const ax = Object.assign({}, getA(x.id,D.key)); ax.m = null;
+            if(ax.t || ax.f) state.assignments[x.id+"|"+D.key] = ax; else delete state.assignments[x.id+"|"+D.key];
+            state.assignments[x.id+"|"+E.key] = Object.assign({}, getA(x.id,E.key), {t:altLibre(E.key)});
+            const ay = Object.assign({}, getA(Y.id,dT.key)); ay.t = null;
+            if(ay.m || ay.f) state.assignments[Y.id+"|"+dT.key] = ay; else delete state.assignments[Y.id+"|"+dT.key];
             state.assignments[Y.id+"|"+D.key] = Object.assign({}, getA(Y.id,D.key)||{}, {m:cD});
             hecho = true; break;
           }
@@ -12546,6 +12628,11 @@ document.addEventListener("click", e=>{
     case "toggle-topesem": {
       const p = state.physicians.find(x=>x.id===el.dataset.pid); if(!p) break;
       p.sinTopeSemanal = !p.sinTopeSemanal;
+      save(); render(); break;
+    }
+    case "toggle-doblames": {                            // v224
+      const p = state.physicians.find(x=>x.id===el.dataset.pid); if(!p) break;
+      p.doblaMes = !p.doblaMes;
       save(); render(); break;
     }
     case "toggle-tsuelta": {
