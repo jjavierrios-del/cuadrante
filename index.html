@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v217";
+const APP_VERSION = "v218";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -9934,6 +9934,10 @@ function generateMonth(mode){
   const esRHB = p=> p.pref==="RHB1" || p.pref==="RHB2";
   // v182: «no hace RHB» excluye también las RHB de tarde
   const puedeTarde = (p,c)=> (c!=="RHBT" || esRHB(p)) && !(/^RHBT/.test(c) && p.noRhb);
+  // v218 (decisión de Javier): los de RHB (RHB1/RHB2 como consulta habitual y sin «no hace RHB")
+  // dedican sus turnos a RHB: primero las dos RHB de mañana de cada día y, lo que sobre, tardes de RHB.
+  const esDeRHB = p=> esRHB(p) && !p.noRhb;
+  const CODS_RHBT = ["RHBT1","RHBT2","RHBT"];
 
   // ===== OBJETIVO de contrato = TODOS los días laborables del mes × % (los bloqueos NO reducen) =====
   const target = {}, baseTarget = {}, carry = {}, ausDias = {};
@@ -10222,6 +10226,44 @@ function generateMonth(mode){
   }
 
   // =========================================================
+  // FASE 2a (v218, decisión de Javier) · RHB PRIMERO: cada día laborable, las dos consultas de RHB de
+  // mañana (RHB1 y RHB2) se llenan con los de RHB, antes que RXINT, ALINTER, ORT, ALRU y las AL.
+  // Cualquiera de ellos vale para cualquiera de las dos (primero la suya). Se empieza por los días con
+  // menos gente de RHB posible (p. ej. lunes) y se elige a quien más jornada le queda en proporción a
+  // los días que aún puede venir. Así INT/RXI solo las pasan cuando ese día la RHB ya está cubierta.
+  // =========================================================
+  {
+    const G4 = state.physicians.filter(esDeRHB);
+    const codsRHB = ["RHB1","RHB2"].filter(c=>pool.indexOf(c)>=0);
+    if(G4.length && codsRHB.length){
+      const puedeRHB = (p,d)=> !blockedOn(p,d) && notAbsent(p,d.key) && freeM(p,d.key) && hayHuecoMañana(d.key) &&
+                                !weekFull(p,d.key,1) && deficit(p) >= 0.5-1e-9;
+      const libresRHB = (dkey)=>{ const u={}; state.physicians.forEach(q=>{ const a=getA(q.id,dkey); if(a&&a.m) u[a.m]=1; }); return codsRHB.filter(c=>!u[c]); };
+      const orden = labDays.slice().sort((x,y)=> (G4.filter(p=>puedeRHB(p,x)).length - G4.filter(p=>puedeRHB(p,y)).length) || x.key.localeCompare(y.key));
+      const hecho = {};
+      orden.forEach(d=>{
+        hecho[d.key] = true;
+        let libres = libresRHB(d.key);
+        while(libres.length){
+          const cand = G4.filter(p=>puedeRHB(p,d));
+          if(!cand.length){ libres.forEach(c=>missing_push(unfilled, d.key, c+" (nadie de RHB disponible)")); break; }
+          // días que aún le quedan a cada uno en los que podría venir
+          const quedan = p=> orden.filter(x=>!hecho[x.key] && puedeRHB(p,x)).length;
+          cand.sort((x,y)=>{ const rx=deficit(x)/Math.max(1,quedan(x)), ry=deficit(y)/Math.max(1,quedan(y));
+            if(Math.abs(rx-ry)>1e-9) return ry-rx;
+            const px = libres.indexOf(x.pref)>=0 ? 0 : 1, py = libres.indexOf(y.pref)>=0 ? 0 : 1; if(px!==py) return px-py;
+            return Math.random()-0.5; });
+          const p = cand[0];
+          const c = libres.indexOf(p.pref)>=0 ? p.pref : libres[0];
+          state.assignments[p.id+"|"+d.key] = Object.assign({}, getA(p.id,d.key)||{}, {m:c});
+          load[p.id]++; assigned++;
+          libres = libresRHB(d.key);
+        }
+      });
+    }
+  }
+
+  // =========================================================
   // FASE 2b · RXINT: consulta de mañana los JUEVES (dow 4). Debe cubrirse siempre.
   // Solo la hacen quienes NO tengan "RXINT: No". Reparto equitativo por rondas.
   // =========================================================
@@ -10248,7 +10290,7 @@ function generateMonth(mode){
   {
     labDays.filter(d=>d.dow!==5).forEach(d=>{
       const wk = isoWeek(d.key);
-      state.physicians.filter(p=>p.tardePref && tardePreferida(p, d.dow)).forEach(p=>{
+      state.physicians.filter(p=>p.tardePref && tardePreferida(p, d.dow) && !esDeRHB(p)).forEach(p=>{   // v218: los de RHB, en su fase de tardes
         if(labDays.some(dd=>isoWeek(dd.key)===wk && (getA(p.id,dd.key)||{}).t)) return;     // ya tiene tarde esa semana
         const a = getA(p.id, d.key);
         if(a && a.f) return;                                   // guardia o ausencia
@@ -10291,6 +10333,44 @@ function generateMonth(mode){
       if(p){ state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{m:"ALINTER"}); load[p.id]++; intvLoad[p.id]++; intvMes[p.id]++; assigned++; }
       else missing_push(unfilled,d.key,"ALINTER");
     });
+  }
+
+  // =========================================================
+  // FASE 3a (v218, decisión de Javier) · TARDES DE RHB: los turnos que a los de RHB les quedan tras las
+  // mañanas de RHB (y INT/RXI si las hacen) van a tardes de RHB (RHBT1, RHBT2, RHBT), repartidas SOLO
+  // entre ellos y en proporción a su jornada, como máximo una por semana, nunca en viernes.
+  // Su tarde de preferencia (p. ej. Pons los martes) va primero, pero solo si esa semana le quedan turnos
+  // (opción A). Si no hay mañana ese día, la tarde va sola.
+  // =========================================================
+  {
+    const G4 = state.physicians.filter(esDeRHB);
+    const codsT = CODS_RHBT.filter(c=>AFTERNOON.some(x=>x.code===c) && !esManual(c));
+    if(G4.length && codsT.length){
+      const tardesRHB = {}; G4.forEach(p=>tardesRHB[p.id]=0);
+      const semanas = {}; labDays.filter(d=>d.dow!==5).forEach(d=>{ (semanas[isoWeek(d.key)] = semanas[isoWeek(d.key)]||[]).push(d); });
+      const tardeEnSemana = (p,wk)=> labDays.some(dd=>isoWeek(dd.key)===wk && (getA(p.id,dd.key)||{}).t);
+      const rhbtSemana = wk=> labDays.filter(dd=>isoWeek(dd.key)===wk).reduce((n,dd)=>n+G4.filter(q=>/^RHBT/.test((getA(q.id,dd.key)||{}).t||"")).length,0);
+      const codLibre = dkey=>{ const u={}; state.physicians.forEach(q=>{ const a=getA(q.id,dkey); if(a&&a.t) u[a.t]=1; }); return codsT.find(c=>!u[c]) || null; };
+      const puedeT = (p,d)=> !blockedOn(p,d,"t") && notAbsent(p,d.key) && freeT(p,d.key) && !weekFull(p,d.key,1) && codLibre(d.key);
+      let guard = 0;
+      while(guard++ < 300){
+        const cand = G4.filter(p=>deficit(p) >= 0.5-1e-9)
+          .sort((x,y)=> (tardesRHB[x.id]/Math.max(0.05,weight(x)) - tardesRHB[y.id]/Math.max(0.05,weight(y))) || (deficit(y)-deficit(x)) || (Math.random()-0.5));
+        let puesto = false;
+        for(const p of cand){
+          const wks = Object.keys(semanas).filter(wk=>!tardeEnSemana(p,wk)).sort((a,b)=> (rhbtSemana(a)-rhbtSemana(b)) || a.localeCompare(b));
+          for(const wk of wks){
+            const dias = semanas[wk].slice().sort((a,b)=> ((tardePreferida(p,b.dow)?1:0)-(tardePreferida(p,a.dow)?1:0)) || (Math.random()-0.5));
+            const d = dias.find(dd=>puedeT(p,dd));
+            if(!d) continue;
+            state.assignments[p.id+"|"+d.key] = Object.assign({}, getA(p.id,d.key)||{}, {t:codLibre(d.key)});
+            load[p.id]++; assigned++; tardesRHB[p.id]++; puesto = true; break;
+          }
+          if(puesto) break;
+        }
+        if(!puesto) break;
+      }
+    }
   }
 
   // =========================================================
@@ -10490,7 +10570,7 @@ function generateMonth(mode){
         if(taken) return;
         // Candidatos: libres esa tarde, no bloqueados, no ausentes, SIN tarde aún esa semana.
         let cand = state.physicians.filter(pp=>
-          puedeTarde(pp,c) && (tieneManana(pp,d.key) || admiteTardeSuelta(pp) || blockedOn(pp,d,"m")) && !blockedOn(pp,d,"t") && notAbsent(pp,d.key) && freeT(pp,d.key) && !yaTieneTardeEsaSemana(pp.id,wk) && !weekFull(pp,d.key,1)
+          puedeTarde(pp,c) && (!esDeRHB(pp) || CODS_RHBT.indexOf(c)>=0) && (tieneManana(pp,d.key) || admiteTardeSuelta(pp) || blockedOn(pp,d,"m")) && !blockedOn(pp,d,"t") && notAbsent(pp,d.key) && freeT(pp,d.key) && !yaTieneTardeEsaSemana(pp.id,wk) && !weekFull(pp,d.key,1)
         );
         // Preferimos a quien no se pase de su objetivo de contrato.
         const within = cand.filter(pp=>!wouldExceed(pp,1));
@@ -10535,9 +10615,11 @@ function generateMonth(mode){
   {
     // Catálogos de relleno: TODAS las consultas de mañana y de tarde (excepto ALINTER, ya gestionada)
     const allM = MORNING.map(c=>c.code).filter(c=>c!=="ALINTER" && !esManual(c));
+    // v218: a los de RHB, primero una RHB de mañana libre
+    const allMFor = (p)=> esDeRHB(p) ? ["RHB1","RHB2"].filter(c=>allM.indexOf(c)>=0).concat(allM.filter(c=>c!=="RHB1"&&c!=="RHB2")) : allM;
     const allT = AFTERNOON.map(c=>c.code).filter(c=>!esManual(c));
     // Al completar contrato, quien es de RHB recibe antes RHBT que una ALT genérica
-    const allTFor = (p)=> allT.filter(c=>puedeTarde(p,c)).sort((a,b)=>{
+    const allTFor = (p)=> allT.filter(c=>puedeTarde(p,c) && (!esDeRHB(p) || CODS_RHBT.indexOf(c)>=0)).sort((a,b)=>{   // v218: los de RHB, solo tardes de RHB
       if(!esRHB(p)) return 0;
       return (a==="RHBT"?0:1)-(b==="RHBT"?0:1);
     });
@@ -10569,7 +10651,7 @@ function generateMonth(mode){
           if(a&&a.f) continue;
           if(esDiaLibre(p.id,d.key)) continue;
           if(freeM(p,d.key) && !weekFull(p,d.key,1) && hayHuecoMañana(d.key)){
-            const c = freeCode(allM, d.key);
+            const c = freeCode(allMFor(p), d.key);
             state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{m:c});
             load[p.id]++; assigned++; progress=true; done=true; break;
           }
@@ -10620,7 +10702,7 @@ function generateMonth(mode){
           if(blockedOn(p,d) || esDiaLibre(p.id,d.key)) continue;
           const a=getA(p.id,d.key); if(a&&a.f) continue;
           if(freeM(p,d.key) && sobreTope(d.key) && hayHuecoMañana(d.key)){
-            const c = freeCode(allM, d.key); if(!c) continue;
+            const c = freeCode(allMFor(p), d.key); if(!c) continue;
             state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{m:c});
             load[p.id]++; assigned++; progress=true; done=true; break;
           }
@@ -10634,6 +10716,21 @@ function generateMonth(mode){
             state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{t:c});
             load[p.id]++; assigned++; progress=true; done=true; break;
           }
+        }
+        if(done) break;
+        // 5ª vuelta (v218, opción a de Javier): si no le queda ninguna mañana libre (consultas llenas), una tarde
+        // AUNQUE ese día no tenga mañana. Primero sin pasar de una tarde por semana ni de su tope; si no, con un turno más.
+        for(const vuelta of [0,1]){
+          for(const d of labDays){
+            if(d.dow===5 || blockedOn(p,d,"t") || esDiaLibre(p.id,d.key)) continue;
+            const a=getA(p.id,d.key); if(a&&a.f) continue;
+            if(!freeT(p,d.key)) continue;
+            if(vuelta===0 ? (tardesSemanaDe(p.id,d.key)>0 || weekFull(p,d.key,1)) : !sobreTope(d.key)) continue;
+            const c = freeCode(allTFor(p), d.key); if(!c) continue;
+            state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{t:c});
+            load[p.id]++; assigned++; progress=true; done=true; break;
+          }
+          if(done) break;
         }
         if(done) break;
       }
