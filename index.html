@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v222";
+const APP_VERSION = "v223";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -10332,7 +10332,10 @@ function generateMonth(mode){
         const maxT = Object.keys(semanas).length;
         let sobra = Math.max(0, G4.reduce((n,p)=>n+turnos(p),0) - huecos);
         const pesos = {}; G4.forEach(p=>{ pesos[p.id]=weight(p); cuotaRHB[p.id]=0; });
-        let vivos = G4.filter(p=>turnos(p)>0);
+        // v223: sin cupo de tardes para quien no puede hacer mañana y tarde el mismo día (tope de 1 turno por semana,
+        // p. ej. Prieto al 20 %), salvo que tenga «tarde suelta»: el turno reservado acababa en una AL.
+        const puedeTardes = p=> admiteTardeSuelta(p) || Math.ceil(5*weight(p) - 1e-9) >= 2;
+        let vivos = G4.filter(p=>turnos(p)>0 && puedeTardes(p));
         while(sobra>0 && vivos.length){
           const tot = vivos.reduce((n,p)=>n+pesos[p.id],0);
           // al que más lejos está de su parte proporcional
