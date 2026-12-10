@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v225";
+const APP_VERSION = "v226";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -10319,7 +10319,9 @@ function generateMonth(mode){
   // quien «dobla un día al mes» con tope de un turno por semana (Prieto): su tarde va fija cada mes, fuera del reparto
   const fijaMes = p=> !!p.doblaMes && !admiteTardeSuelta(p) && Math.ceil(5*weight(p)-1e-9) < 2;
   const ratioRHBT = (p, n)=> ((tardesRHBantes[p.id]||0) + n) / Math.max(0.05, weight(p));
-  const reservaRHB = p=> esDeRHB(p) && (cuotaRHB[p.id]||0) > 0 && deficit(p) - (cuotaRHB[p.id]||0) < 0.5;   // no le quedan turnos fuera de su cupo de tardes
+  // v226 (opción A de Javier): la INT y la RXI ya NO respetan esta reserva: lo que les sobra a los de RHB tras cubrir las RHB
+  // de mañana va primero a intervencionismo (en el reparto equitativo de todos), y las tardes de RHB se quedan con lo que reste.
+  const reservaRHB = p=> esDeRHB(p) && (cuotaRHB[p.id]||0) > 0 && deficit(p) - (cuotaRHB[p.id]||0) < 0.5;   // (sin uso desde la v226)
   // =========================================================
   // FASE 2a (v218, decisión de Javier) · RHB PRIMERO: cada día laborable, las dos consultas de RHB de
   // mañana (RHB1 y RHB2) se llenan con los de RHB, antes que RXINT, ALINTER, ORT, ALRU y las AL.
@@ -10402,7 +10404,7 @@ function generateMonth(mode){
     labDays.filter(d=>d.dow===4).forEach(d=>{
       const ya = state.physicians.some(p=>{const a=getA(p.id,d.key); return a&&a.m==="RXINT";});
       if(ya) return;
-      const cand = state.physicians.filter(p=> !p.noRxint && !reservaRHB(p) && !blockedOn(p,d) && notAbsent(p,d.key) && freeM(p,d.key));
+      const cand = state.physicians.filter(p=> !p.noRxint && !blockedOn(p,d) && notAbsent(p,d.key) && freeM(p,d.key));   // v226: sin reservaRHB
       const p = pickRound(cand, mesPrimero(rxMes, rxLoad), 1, d.key);
       if(p){ state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{m:"RXINT"}); load[p.id]++; intvLoad[p.id]++; rxLoad[p.id]++; intvMes[p.id]++; rxMes[p.id]++; assigned++; }
       else missing_push(unfilled,d.key,"RXINT");
@@ -10455,7 +10457,7 @@ function generateMonth(mode){
       const ya = state.physicians.some(p=>{const a=getA(p.id,d.key); return a&&a.m==="ALINTER";});
       if(ya) return;
       if(!hayHuecoMañana(d.key)){ missing_push(unfilled,d.key,"ALINTER (sin consulta libre)"); return; }
-      const cand = state.physicians.filter(p=> !p.noInt && !reservaRHB(p) && !blockedOn(p,d) && notAbsent(p,d.key) && freeM(p,d.key));
+      const cand = state.physicians.filter(p=> !p.noInt && !blockedOn(p,d) && notAbsent(p,d.key) && freeM(p,d.key));   // v226: sin reservaRHB
       // ALINTER: al de MENOS intervencionismo total (RXINT+ALINTER) en el año.
       // Quien ya acumuló RXINT recibirá menos ALINTER, igualando la suma para todos.
       const p = pickRound(cand, mesPrimero(intvMes, intvLoad), 1, d.key);
