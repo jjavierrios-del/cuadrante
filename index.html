@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v216";
+const APP_VERSION = "v217";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -10419,7 +10419,11 @@ function generateMonth(mode){
         if(deficit(p) < 0.5) break;
         if(!freeM(p,d.key) || weekFull(p,d.key,1) || !hayHuecoMañana(d.key)) continue;
         const usadosM = {}; state.physicians.forEach(q=>{ const x=getA(q.id,d.key); if(x && x.m) usadosM[x.m]=1; });
-        const c = MORNING.map(x=>x.code).find(x=>/^AL[1-7]$/.test(x) && !usadosM[x]);
+        // v217: su consulta habitual primero (p. ej. RHB1 de González); si está ocupada, una AL libre.
+        // Antes ponía siempre una AL y quien estaba al 100 % se quedaba sin su RHB.
+        const habitual = (p.pref && pool.indexOf(p.pref)>=0 && p.pref!=="ALINTER" && p.pref!=="ALRU" && p.pref!=="ORT" && !usadosM[p.pref] &&
+                          !(/^RHB[12]$/.test(p.pref) && p.noRhb)) ? p.pref : null;
+        const c = habitual || MORNING.map(x=>x.code).find(x=>/^AL[1-7]$/.test(x) && !usadosM[x]);
         if(!c) continue;
         state.assignments[p.id+"|"+d.key] = Object.assign({}, getA(p.id,d.key)||{}, {m:c});
         load[p.id]++; assigned++;
