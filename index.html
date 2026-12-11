@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v238";
+const APP_VERSION = "v239";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -10190,8 +10190,11 @@ function generateMonth(mode){
   // lo del mes anterior ya está hecho; de los días del mes siguiente (aún sin hacer) solo se espera lo que puede trabajar
   // allí (mañanas que no tiene bloqueadas y, si esa semana aún no tiene tarde, una tarde). Lo que no podrá hacer allí
   // (p. ej. el viernes que no trabaja) lo completa en este mes.
+  // v239: para la parte de la semana solo se descuentan las AUSENCIAS (vacaciones, baja, permiso, libranza). No vale notAbsent,
+  // que también da por no disponible el día con guardia o con no disponibilidad (la guardia sí cuenta y la ND hay que recuperarla).
+  const ausenteDia = (p, k)=>{ const a = state.assignments[p.id+"|"+k]; return !!(a && a.f && absInfo(a.f)); };
   const cuentasSemana = (p, dkey)=>{ const mes = dkey.slice(0,7); let cuota = 0, t = 0, cuotaSig = 0, manSig = 0, tardeSig = false, tardeYa = false;
-    diasSemanaDe(dkey).forEach(k=>{ if(!notAbsent(p,k)) return; const parte = pctDe(p, Number(k.slice(5,7))-1, Number(k.slice(0,4)))/100;
+    diasSemanaDe(dkey).forEach(k=>{ if(ausenteDia(p,k)) return; const parte = pctDe(p, Number(k.slice(5,7))-1, Number(k.slice(0,4)))/100;
       const pr = k.split("-").map(Number); const dw = new Date(pr[0], pr[1]-1, pr[2]).getDay();
       if(k.slice(0,7) > mes){ cuotaSig += parte; if(!bloqueaTurno(p, dw, "m", k)) manSig++; if(dw!==5 && !bloqueaTurno(p, dw, "t", k)) tardeSig = true; return; }
       cuota += parte; const a = state.assignments[p.id+"|"+k]; t += turnosOf(a);
@@ -11442,16 +11445,15 @@ function generateMonth(mode){
       if(!hecho) break;
     }
     // v238 (Javier): la última semana del mes, si sigue en el siguiente: a quien no es de RHB y le falta medio turno o más en la
-    // parte de este mes se le da ya una mañana libre (si queda consulta), sin contar con que lo complete el mes siguiente.
+    // parte de este mes se le completa ya, sin contar con que lo haga el mes siguiente. v239: con las mismas opciones que el resto
+    // de semanas (mañana libre, tarde, intercambio con la tarde de quien ayuda otro día de esa semana, RHB libre puntual).
     { const dUlt = labDays[labDays.length-1];
       if(dUlt && semanaPartidaFinal(dUlt)){ const dias = semanas[isoWeek(dUlt.key)] || [];
         grupo10.filter(X=>!esDeRHB(X)).forEach(X=>{
-          const falta = dias.reduce((n,d)=> n + (notAbsent(X,d.key) ? weight(X) : 0), 0) - dias.reduce((n,d)=> n + turnosOf(getA(X.id,d.key)), 0);
+          const falta = dias.reduce((n,d)=> n + (ausenteDia(X,d.key) ? 0 : weight(X)), 0) - dias.reduce((n,d)=> n + turnosOf(getA(X.id,d.key)), 0);
           if(falta < 0.5 - 1e-9) return;
           if(saldoSemanal(X) + 1 > 1 + 1e-9 || saldoAño(X) + 1 - perdidaFinal(X) > 1 + 1e-9) return;
-          const d = dias.find(dd=> !blockedOn(X,dd) && notAbsent(X,dd.key) && !esDiaLibre(X.id,dd.key) && freeM(X,dd.key) && hayHuecoMañana(dd.key) && !weekFull(X,dd.key,1) && !(getA(X.id,dd.key)||{}).f);
-          if(!d) return; const c = libre10(d.key, codsAL10, "m"); if(!c) return;
-          state.assignments[X.id+"|"+d.key] = Object.assign({}, getA(X.id,d.key)||{}, {m:c}); }); } }
+          darTurno(X, dias); }); } }
   }
 
   snapshotBaseline(ui.month);   // foto del cuadrante OFICIAL de este mes
