@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v234";
+const APP_VERSION = "v235";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -9872,7 +9872,7 @@ function generateMonth(mode){
   // v233: si un día se queda sin nadie para la guardia porque la semana sigue en el MES SIGUIENTE (ya generado pero
   // no oficial: se rehará al generarlo) y sus turnos llenan el tope o rozan las reglas de guardias, se repite la
   // búsqueda sin contar esos días. Una guardia sin cubrir es peor que un tope que se recalculará en ese mes.
-  let ignorarSiguiente = false;
+  let ignorarSiguiente = false, topeGuardia = 0;
   const mesGenerado = state.year+"-"+pad(ui.month+1);
   const diaIgnorado = k=> ignorarSiguiente && k.slice(0,7) > mesGenerado && !isOfficialMonthKey(k.slice(0,7));
   // v192: fines de semana de custodia (se evitan las guardias; si no queda nadie más, se ponen y se avisa)
@@ -10108,6 +10108,7 @@ function generateMonth(mode){
   }
   // ALRU acumulada en el AÑO (para reparto equitativo entre meses, no solo dentro del mes)
   const alruLoad = {}; state.physicians.forEach(p=>alruLoad[p.id]=0);
+  const alruPend = [];   // v235: semanas de ALRU que se quedan cortas (se repasan al final)
   {
     const yPref = state.year+"-";
     entradasConFoto().forEach(([k,a0])=>{
@@ -10340,10 +10341,12 @@ function generateMonth(mode){
         { const sinPref = cand.filter(p=>!prefContigua(p,d.key)); if(sinPref.length) cand = sinPref; }   // v222: no junto a su tarde preferida
         { const sinT = cand.filter(p=>!tardeOtroMes(p.id,d.key)); if(sinT.length) cand = sinT; }        // v234: ni en una semana con tarde en el mes de al lado
         // v192: primero entre quienes no tienen ese viernes de custodia; si no sale nadie, entre todos
-        return {cand, p: pickRound(sinCust(cand, d.key), counter, 2, d.key) || pickRound(cand, counter, 2, d.key)};
+        return {cand, p: pickRound(sinCust(cand, d.key), counter, 2 - topeGuardia, d.key) || pickRound(cand, counter, 2 - topeGuardia, d.key)};
       };
       let elegido = elegirG();
       if(!elegido.p){ ignorarSiguiente = true; const e2 = elegirG(); ignorarSiguiente = false; if(e2.p) elegido = e2; }   // v233
+      // v235: antes que dejar el día sin guardia, se permite pasar UN turno el tope semanal (como para recuperar jornada)
+      if(!elegido.p){ ignorarSiguiente = true; topeGuardia = 1; const e3 = elegirG(); ignorarSiguiente = false; topeGuardia = 0; if(e3.p) elegido = e3; }
       const cand = elegido.cand, p = elegido.p;
       if(p && enCust(p, d.key)) custForzadas.push({date:d.key, pid:p.id, name:p.name, code:code});
       if(p){ state.assignments[p.id+"|"+d.key]={f:code}; load[p.id]+=2; counter[p.id]++; assigned++; }
@@ -10684,7 +10687,7 @@ function generateMonth(mode){
       wdays.forEach(d=>state.physicians.forEach(p=>{ const a=getA(p.id,d.key); if(a&&a.m==="ALRU") have++; }));
       // v224: la semana partida entre dos meses cuenta entera. Si la otra parte ya está generada, lo que tenga
       // cuenta para el objetivo; si no, el objetivo se reparte según los laborables de cada mes.
-      let objetivo = alruTarget;
+      let objetivo = alruTarget, objMin = null;
       {
         const lun = mondayOf(wdays[0].key); const fuera = [];
         for(let i=0;i<5;i++){ const x=new Date(lun); x.setDate(lun.getDate()+i); const k=keyOf(x.getFullYear(),x.getMonth(),x.getDate());
@@ -10695,7 +10698,10 @@ function generateMonth(mode){
             const yaFuera = fuera.reduce((n,k)=>n+state.physicians.filter(p=>(getA(p.id,k)||{}).m==="ALRU").length, 0);
             objetivo = Math.max(0, alruTarget - yaFuera);
             fuera.forEach(k=>state.physicians.forEach(p=>{ if((getA(p.id,k)||{}).m==="ALRU") alruWk[p.id][wk]=(alruWk[p.id][wk]||0)+1; }));
-          } else objetivo = Math.round(alruTarget * wdays.length / (wdays.length + fuera.length));
+          } else {   // v235: si la otra parte es del mes SIGUIENTE (aún sin generar), este mes coge la parte grande
+            const prop = alruTarget * wdays.length / (wdays.length + fuera.length);
+            objMin = Math.round(prop); objetivo = fuera[0] > wdays[0].key ? Math.ceil(prop - 1e-9) : objMin;
+          }
         }
       }
 
@@ -10738,7 +10744,7 @@ function generateMonth(mode){
         load[p.id]++; assigned++; have++;
         alruLoad[p.id]++; alruWk[p.id][wk]=(alruWk[p.id][wk]||0)+1;
       }
-      if(have<objetivo) missing_push(unfilled, wdays[0].key, "ALRU semana: "+have+"/"+objetivo);
+      if(have<objetivo) alruPend.push({wdays, objetivo, objMin: objMin===null ? objetivo : objMin});   // v235: se repasa al final
     });
   }
 
@@ -10894,7 +10900,7 @@ function generateMonth(mode){
       labDays.forEach(dd=>{ if(isoWeek(dd.key)===wk){ const a=getA(pid,dd.key); if(a&&a.t) n++; } });
       return n + (tardeOtroMes(pid,dkey) ? 1 : 0) + (guardiaLVSemana(pid,dkey) ? 1 : 0);   // v233: también la del mes de al lado; v234: la guardia L-V cuenta como tarde
     };
-    let progress=true, safety=0;
+    let progress=true, safety=0, tardesAntes7=null;
     while(progress && safety++<3000){
       progress=false;
       // Se completa hasta el turno MÁS PRÓXIMO: si falta 0,5 o más de jornada, se añade un turno.
@@ -11018,6 +11024,36 @@ function generateMonth(mode){
           if(done) break;
         }
         if(done) break;
+        // 7ª vuelta (v235, propuesta de Javier): consultas de mañana llenas y sin tarde posible esa semana (ya tiene una o
+        // guardia): otro adjunto que no es de RHB, que ese día tiene una AL y esa semana no tiene tarde ni guardia L-V, pasa
+        // su AL a la tarde de ese mismo día y quien le falta jornada coge la mañana que deja libre. El otro no cambia sus turnos.
+        // Entre varios, el que menos tardes lleva en el año en proporción a su jornada.
+        if(!esDeRHB(p)){
+          if(!tardesAntes7){ tardesAntes7 = {}; const yP = state.year+"-", mP = state.year+"-"+pad(ui.month+1);
+            entradasConFoto().forEach(([k,a0])=>{ const i=k.indexOf("|"); const pid=k.slice(0,i), dk=k.slice(i+1);
+              if(dk.indexOf(yP)!==0 || dk.slice(0,7) >= mP) return; const a = officialAt(pid, dk) || a0; if(a && a.t && !esManual(a.t)) tardesAntes7[pid] = (tardesAntes7[pid]||0)+1; }); }
+          const ratio7 = q=> ((tardesAntes7[q.id]||0) + labDays.filter(dd=>{ const a=getA(q.id,dd.key); return a && a.t && !esManual(a.t); }).length) / Math.max(0.05, weight(q));
+          const codsT7 = q=> allTFor(q).filter(c=>/^ALT[1-5]$/.test(c));
+          for(const d of labDays){
+            if(d.dow===5 || semanaPartidaFinal(d) || hayHuecoMañana(d.key) || !freeM(p,d.key) || blockedOn(p,d) || !notAbsent(p,d.key) || esDiaLibre(p.id,d.key)) continue;
+            const a0=getA(p.id,d.key); if(a0&&a0.f) continue;
+            if(!sobreTope(d.key)) continue;
+            const Ys = state.physicians.filter(Y=>{
+              if(Y===p || esDeRHB(Y)) return false;
+              const ay = getA(Y.id,d.key)||{};
+              if(!/^AL[1-7]$/.test(ay.m||"") || ay.t || ay.f) return false;
+              if(blockedOn(Y,d,"t") || !notAbsent(Y,d.key) || esDiaLibre(Y.id,d.key)) return false;
+              if(tardesSemanaDe(Y.id,d.key) > 0 || tardeContigua(Y,d.key)) return false;
+              return !!freeCode(codsT7(Y), d.key);
+            }).sort((x,y)=> (ratio7(x) - ratio7(y)) || (Math.random()-0.5));
+            if(!Ys.length) continue;
+            const Y = Ys[0], ay = getA(Y.id,d.key), cT = freeCode(codsT7(Y), d.key);
+            state.assignments[Y.id+"|"+d.key] = Object.assign({}, ay, {m:null, t:cT});
+            state.assignments[p.id+"|"+d.key] = Object.assign({}, getA(p.id,d.key)||{}, {m:ay.m});
+            load[p.id]++; assigned++; progress=true; done=true; break;
+          }
+          if(done) break;
+        }
       }
     }
   }
@@ -11206,6 +11242,26 @@ function generateMonth(mode){
       if(!hecho) break;
     }
   }
+
+  // v235 · REPASO FINAL DE ALRU: en las semanas que se quedaron cortas, pasa a ALRU la AL de mañana de alguien que
+  // puede hacerla (una por día y una por persona y semana, también contando el mes de al lado). Nadie cambia sus turnos.
+  alruPend.forEach(w=>{
+    const lun = mondayOf(w.wdays[0].key); const semana = [];
+    for(let i=0;i<5;i++){ const x=new Date(lun); x.setDate(lun.getDate()+i); semana.push(keyOf(x.getFullYear(),x.getMonth(),x.getDate())); }
+    const conALRU = dkey=> state.physicians.some(q=>(getA(q.id,dkey)||{}).m==="ALRU");
+    let have = w.wdays.reduce((n,d)=>n+state.physicians.filter(q=>(getA(q.id,d.key)||{}).m==="ALRU").length, 0);
+    while(have < w.objetivo){
+      const cands = [];
+      w.wdays.forEach(d=>{ if(conALRU(d.key)) return; state.physicians.forEach(q=>{ const a=getA(q.id,d.key)||{};
+        if(q.noAlru || !/^AL[1-7]$/.test(a.m||"") || semana.some(k=>(getA(q.id,k)||{}).m==="ALRU")) return; cands.push({q, d}); }); });
+      if(!cands.length) break;
+      cands.sort((x,y)=> (alruLoad[x.q.id]-alruLoad[y.q.id]) || (Math.random()-0.5));
+      const c = cands[0];
+      state.assignments[c.q.id+"|"+c.d.key] = Object.assign({}, getA(c.q.id,c.d.key), {m:"ALRU"});
+      alruLoad[c.q.id]++; have++;
+    }
+    if(have < w.objMin) missing_push(unfilled, w.wdays[0].key, "ALRU semana: "+have+"/"+w.objetivo);
+  });
 
   snapshotBaseline(ui.month);   // foto del cuadrante OFICIAL de este mes
   save();
