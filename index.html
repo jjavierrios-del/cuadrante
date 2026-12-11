@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v236";
+const APP_VERSION = "v237";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -11035,8 +11035,12 @@ function generateMonth(mode){
               if(dk.indexOf(yP)!==0 || dk.slice(0,7) >= mP) return; const a = officialAt(pid, dk) || a0; if(a && a.t && !esManual(a.t)) tardesAntes7[pid] = (tardesAntes7[pid]||0)+1; }); }
           const ratio7 = q=> ((tardesAntes7[q.id]||0) + labDays.filter(dd=>{ const a=getA(q.id,dd.key); return a && a.t && !esManual(a.t); }).length) / Math.max(0.05, weight(q));
           const codsT7 = q=> allTFor(q).filter(c=>/^ALT[1-5]$/.test(c));
+          // v237 (Javier): quien ayuda no viene solo por la tarde: la hace otro día de esa semana en que ya tiene mañana
+          const diaTarde7 = (Y, d)=> labDays.find(E=>{ if(E.key===d.key || E.dow===5 || isoWeek(E.key)!==isoWeek(d.key)) return false;
+            const a = getA(Y.id,E.key); if(!a || !a.m || a.t || a.f) return false;
+            return !blockedOn(Y,E,"t") && notAbsent(Y,E.key) && !esDiaLibre(Y.id,E.key) && !tardeContigua(Y,E.key) && !!freeCode(codsT7(Y), E.key); });
           for(const d of dias7){
-            if(d.dow===5 || semanaPartidaFinal(d) || (rhb7 ? (hayHuecoMañana(d.key) && !!freeCode(["RHB1","RHB2"], d.key)) : hayHuecoMañana(d.key)) || !freeM(p,d.key) || blockedOn(p,d) || !notAbsent(p,d.key) || esDiaLibre(p.id,d.key)) continue;
+            if(semanaPartidaFinal(d) || (rhb7 ? (hayHuecoMañana(d.key) && !!freeCode(["RHB1","RHB2"], d.key)) : hayHuecoMañana(d.key)) || !freeM(p,d.key) || blockedOn(p,d) || !notAbsent(p,d.key) || esDiaLibre(p.id,d.key)) continue;
             const a0=getA(p.id,d.key); if(a0&&a0.f) continue;
             if(weekFull(p,d.key,1)) continue;   // v236: sin pasar su tope
             const Ys = state.physicians.filter(Y=>{
@@ -11044,13 +11048,14 @@ function generateMonth(mode){
               const ay = getA(Y.id,d.key)||{};
               const vale = rhb7 ? ((ay.m==="ALINTER" && !p.noInt) || (ay.m==="RXINT" && !p.noRxint)) : /^AL[1-7]$/.test(ay.m||"");
               if(!vale || ay.t || ay.f) return false;
-              if(blockedOn(Y,d,"t") || !notAbsent(Y,d.key) || esDiaLibre(Y.id,d.key)) return false;
-              if(tardesSemanaDe(Y.id,d.key) > 0 || tardeContigua(Y,d.key)) return false;
-              return !!freeCode(codsT7(Y), d.key);
+              if(!notAbsent(Y,d.key) || esDiaLibre(Y.id,d.key)) return false;
+              if(tardesSemanaDe(Y.id,d.key) > 0) return false;
+              return !!diaTarde7(Y, d);
             }).sort((x,y)=> (ratio7(x) - ratio7(y)) || (Math.random()-0.5));
             if(!Ys.length) continue;
-            const Y = Ys[0], ay = getA(Y.id,d.key), cT = freeCode(codsT7(Y), d.key);
-            state.assignments[Y.id+"|"+d.key] = Object.assign({}, ay, {m:null, t:cT});
+            const Y = Ys[0], ay = getA(Y.id,d.key), E = diaTarde7(Y, d), cT = freeCode(codsT7(Y), E.key);
+            delete state.assignments[Y.id+"|"+d.key];   // v237: ese día queda libre para él
+            state.assignments[Y.id+"|"+E.key] = Object.assign({}, getA(Y.id,E.key), {t:cT});   // y hace la tarde otro día de la semana en que ya viene
             state.assignments[p.id+"|"+d.key] = Object.assign({}, getA(p.id,d.key)||{}, {m:ay.m});
             load[p.id]++; assigned++; progress=true; done=true; break;
           }
@@ -11066,6 +11071,16 @@ function generateMonth(mode){
           if(tardesSemanaDe(p.id,d.key) - (guardiaLVSemana(p.id,d.key) ? 1 : 0) > 0) continue;   // ninguna otra tarde esa semana
           const c = freeCode(allTFor(p), d.key); if(!c) continue;
           state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{t:c});
+          load[p.id]++; assigned++; progress=true; done=true; break;
+        }
+        if(done) break;
+        // 9ª vuelta (v237, Javier): ÚLTIMO RECURSO para quien no es de RHB: si su semana sigue corta y ese día ha quedado libre
+        // una consulta de RHB (y queda consulta física), la pasa de forma puntual aunque en su ficha no haga RHB.
+        if(!esDeRHB(p)) for(const d of dias7){
+          if(faltaSem(p,d.key) < 0.5 - 1e-9 || blockedOn(p,d) || !notAbsent(p,d.key) || esDiaLibre(p.id,d.key) || !freeM(p,d.key) || weekFull(p,d.key,1) || !hayHuecoMañana(d.key)) continue;
+          const a0=getA(p.id,d.key); if(a0&&a0.f) continue;
+          const c = freeCode(["RHB1","RHB2"], d.key); if(!c) continue;
+          state.assignments[p.id+"|"+d.key]=Object.assign({},getA(p.id,d.key)||{},{m:c});
           load[p.id]++; assigned++; progress=true; done=true; break;
         }
         if(done) break;
@@ -11337,18 +11352,28 @@ function generateMonth(mode){
         const c = libre10(d.key, codsT10, "t"); if(!c) continue;
         state.assignments[X.id+"|"+d.key] = Object.assign({}, a, {t:c}); return true;
       }
-      for(const d of dias){   // intercambio
-        if(d.dow===5 || blockedOn(X,d) || !notAbsent(X,d.key) || esDiaLibre(X.id,d.key) || !freeM(X,d.key) || weekFull(X,d.key,1)) continue;
+      // intercambio (v237: quien ayuda hace la tarde OTRO día de esa semana en que ya viene de mañana; nunca solo por la tarde)
+      const diaTarde10 = (Y, d)=> dias.find(E=>{ if(E.key===d.key || E.dow===5) return false; const a = getA(Y.id,E.key); if(!a || !a.m || a.t || a.f) return false;
+        return !blockedOn(Y,E,"t") && notAbsent(Y,E.key) && !esDiaLibre(Y.id,E.key) && !tardeContigua(Y,E.key) && !!libre10(E.key, codsT10, "t"); });
+      for(const d of dias){
+        if(blockedOn(X,d) || !notAbsent(X,d.key) || esDiaLibre(X.id,d.key) || !freeM(X,d.key) || weekFull(X,d.key,1)) continue;
         const a0 = getA(X.id,d.key); if(a0 && a0.f) continue;
-        const c = libre10(d.key, codsT10, "t"); if(!c) continue;
         const Y = state.physicians.filter(Y=>{ if(Y===X || esDeRHB(Y)) return false; const ay = getA(Y.id,d.key)||{};
           const vale = rhb ? ((ay.m==="ALINTER" && !X.noInt) || (ay.m==="RXINT" && !X.noRxint)) : /^AL[1-7]$/.test(ay.m||"");
-          if(!vale || ay.t || ay.f || blockedOn(Y,d,"t") || !notAbsent(Y,d.key) || esDiaLibre(Y.id,d.key)) return false;
-          return !tardeSemana(Y.id, d.key) && !tardeContigua(Y,d.key); }).sort((x,y)=> (ratio10(x) - ratio10(y)) || (Math.random()-0.5))[0];
+          if(!vale || ay.t || ay.f || !notAbsent(Y,d.key) || esDiaLibre(Y.id,d.key)) return false;
+          return !tardeSemana(Y.id, d.key) && !!diaTarde10(Y, d); }).sort((x,y)=> (ratio10(x) - ratio10(y)) || (Math.random()-0.5))[0];
         if(!Y) continue;
-        const ay = getA(Y.id,d.key);
-        state.assignments[Y.id+"|"+d.key] = Object.assign({}, ay, {m:null, t:c});
+        const ay = getA(Y.id,d.key), E = diaTarde10(Y, d);
+        delete state.assignments[Y.id+"|"+d.key];
+        state.assignments[Y.id+"|"+E.key] = Object.assign({}, getA(Y.id,E.key), {t:libre10(E.key, codsT10, "t")});
         state.assignments[X.id+"|"+d.key] = Object.assign({}, getA(X.id,d.key)||{}, {m:ay.m}); return true;
+      }
+      // v237 (Javier): último recurso para quien no es de RHB: una consulta de RHB que ha quedado libre ese día, de forma puntual
+      if(!rhb) for(const d of dias){
+        if(blockedOn(X,d) || !notAbsent(X,d.key) || esDiaLibre(X.id,d.key) || !freeM(X,d.key) || weekFull(X,d.key,1) || !hayHuecoMañana(d.key)) continue;
+        const a0 = getA(X.id,d.key); if(a0 && a0.f) continue;
+        const c = libre10(d.key, ["RHB1","RHB2"], "m"); if(!c) continue;
+        state.assignments[X.id+"|"+d.key] = Object.assign({}, getA(X.id,d.key)||{}, {m:c}); return true;
       }
       return false;
     };
