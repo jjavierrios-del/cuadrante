@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v233";
+const APP_VERSION = "v234";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -10177,6 +10177,10 @@ function generateMonth(mode){
   const diasSemanaDe = dkey=>{ const lun=mondayOf(dkey); const ks=[]; for(let i=0;i<5;i++){ const x=new Date(lun); x.setDate(lun.getDate()+i); const k=keyOf(x.getFullYear(),x.getMonth(),x.getDate()); if(!hsetGlobal.has(k)) ks.push(k); } return ks; };
   const tardeOtroMes = (pid, dkey)=> diasSemanaDe(dkey).some(k=>{ if(k.slice(0,7)===dkey.slice(0,7) || diaIgnorado(k)) return false; const a=state.assignments[pid+"|"+k]; return !!(a && a.t && !esManual(a.t)); });
   const semanaPartidaFinal = d=> diasSemanaDe(d.key).some(k=>k.slice(0,7) > d.key.slice(0,7));
+  // v234 (Javier, variante B): una guardia de lunes a viernes (URG/URGLV) cuenta como la tarde de esa semana
+  // (semana entera, también la parte del mes de al lado). La guardia FIJA semanal (p. ej. todos los martes) no
+  // cuenta: si contara, quien la tiene no podría hacer ninguna tarde y se quedaría corto de jornada casi todos los meses.
+  const guardiaLVSemana = (pid, dkey)=> diasSemanaDe(dkey).some(k=>{ if(diaIgnorado(k) || esFijaDe(pid,k)) return false; const a=state.assignments[pid+"|"+k]; return !!(a && (a.f==="URG" || a.f==="URGLV")); });
   // Selección para jornada ordinaria (add=1). Respeta el tope semanal SIEMPRE (duro) y el objetivo mensual.
   // dkey = día para el que se asigna (para comprobar la carga semanal).
   const pick = (cands, dkey)=>{
@@ -10334,6 +10338,7 @@ function generateMonth(mode){
           !p.noUrg && puedeUrgencia(p,d.key) && !blockedOn(p,d,"f") && notAbsent(p,d.key) && freeM(p,d.key) && freeT(p,d.key) && !tardeContigua(p,d.key)
         );
         { const sinPref = cand.filter(p=>!prefContigua(p,d.key)); if(sinPref.length) cand = sinPref; }   // v222: no junto a su tarde preferida
+        { const sinT = cand.filter(p=>!tardeOtroMes(p.id,d.key)); if(sinT.length) cand = sinT; }        // v234: ni en una semana con tarde en el mes de al lado
         // v192: primero entre quienes no tienen ese viernes de custodia; si no sale nadie, entre todos
         return {cand, p: pickRound(sinCust(cand, d.key), counter, 2, d.key) || pickRound(cand, counter, 2, d.key)};
       };
@@ -10472,7 +10477,7 @@ function generateMonth(mode){
       const wk = isoWeek(d.key);
       state.physicians.filter(p=>p.tardePref && tardePreferida(p, d.dow) && !esDeRHB(p)).forEach(p=>{   // v218: los de RHB, en su fase de tardes
         if(labDays.some(dd=>isoWeek(dd.key)===wk && (getA(p.id,dd.key)||{}).t)) return;     // ya tiene tarde esa semana
-        if(tardeOtroMes(p.id,d.key) || semanaPartidaFinal(d)) return;   // v233: también la del otro mes; al final del mes, solo si la necesita (fase 7)
+        if(tardeOtroMes(p.id,d.key) || semanaPartidaFinal(d) || guardiaLVSemana(p.id,d.key)) return;   // v234: semana con guardia L-V = ya tiene su tarde   // v233: también la del otro mes; al final del mes, solo si la necesita (fase 7)
         const a = getA(p.id, d.key);
         if(a && a.f) return;                                   // guardia o ausencia
         if(blockedOn(p,d,"t") || !notAbsent(p,d.key) || !freeT(p,d.key) || esDiaLibre(p.id,d.key)) return;
@@ -10537,7 +10542,7 @@ function generateMonth(mode){
       // v224: quien «dobla un día al mes» puede pasar una vez al mes de su tope semanal para hacer mañana y tarde
       const doblaOk = (p,d)=> !!p.doblaMes && !admiteTardeSuelta(p) && Math.ceil(5*weight(p)-1e-9) < 2 && !labDays.some(x=>x.key!==d.key && esRHBTde(p,x.key) && weekTurnos(p.id,x.key) > weekCap(p.id,x.key));
       const esRHBTde = (p,k)=> /^RHBT/.test((getA(p.id,k)||{}).t||"");
-      const puedeT = (p,d)=> !tardeOtroMes(p.id,d.key) && !blockedOn(p,d,"t") && notAbsent(p,d.key) && freeT(p,d.key) && (!weekFull(p,d.key,1) || doblaOk(p,d)) && tardeRHBok(p,d.key) && codLibre(d.key);
+      const puedeT = (p,d)=> !tardeOtroMes(p.id,d.key) && !guardiaLVSemana(p.id,d.key) && !blockedOn(p,d,"t") && notAbsent(p,d.key) && freeT(p,d.key) && (!weekFull(p,d.key,1) || doblaOk(p,d)) && tardeRHBok(p,d.key) && codLibre(d.key);
       let guard = 0;
       while(guard++ < 300){
         const cand = G4.filter(p=>deficit(p) >= 0.5-1e-9)
@@ -10586,7 +10591,7 @@ function generateMonth(mode){
               const tCod = getA(alto.id,dT.key).t;
               const libreT = (d)=>{ const u={}; state.physicians.forEach(q=>{ if(q===alto && d.key===dT.key) return; const x=getA(q.id,d.key); if(x&&x.t) u[x.t]=1; }); return codsT.find(c=>!u[c]) || null; };
               const dB = semana.filter(d=>d.dow!==5).sort((x,y)=> (x.key===dT.key?0:1)-(y.key===dT.key?0:1)).find(d=>{
-                if(blockedOn(bajo,d,"t") || !notAbsent(bajo,d.key) || tardeContigua(bajo,d.key)) return false;
+                if(blockedOn(bajo,d,"t") || !notAbsent(bajo,d.key) || tardeContigua(bajo,d.key) || guardiaLVSemana(bajo.id,d.key)) return false;
                 if(!admiteTardeSuelta(bajo) && (d.key===dM.key || !/^RHB[12]$/.test((getA(bajo.id,d.key)||{}).m||""))) return false;   // v222
                 const a = d.key===dM.key ? null : getA(bajo.id,d.key); if(a && (a.t || a.f)) return false;
                 return !!libreT(d); });
@@ -10824,7 +10829,7 @@ function generateMonth(mode){
         if(taken) return;
         // Candidatos: libres esa tarde, no bloqueados, no ausentes, SIN tarde aún esa semana.
         let cand = state.physicians.filter(pp=>
-          puedeTarde(pp,c) && (!esDeRHB(pp) || CODS_RHBT.indexOf(c)>=0) && (tieneManana(pp,d.key) || admiteTardeSuelta(pp) || blockedOn(pp,d,"m")) && tardeRHBok(pp,d.key) && !blockedOn(pp,d,"t") && notAbsent(pp,d.key) && freeT(pp,d.key) && !yaTieneTardeEsaSemana(pp.id,wk) && !tardeOtroMes(pp.id,d.key) && !weekFull(pp,d.key,1)
+          puedeTarde(pp,c) && (!esDeRHB(pp) || CODS_RHBT.indexOf(c)>=0) && (tieneManana(pp,d.key) || admiteTardeSuelta(pp) || blockedOn(pp,d,"m")) && tardeRHBok(pp,d.key) && !blockedOn(pp,d,"t") && notAbsent(pp,d.key) && freeT(pp,d.key) && !yaTieneTardeEsaSemana(pp.id,wk) && !tardeOtroMes(pp.id,d.key) && !guardiaLVSemana(pp.id,d.key) && !weekFull(pp,d.key,1)
         );
         // Preferimos a quien no se pase de su objetivo de contrato.
         const within = cand.filter(pp=>!wouldExceed(pp,1));
@@ -10887,7 +10892,7 @@ function generateMonth(mode){
     const tardesSemanaDe = (pid, dkey)=>{
       const wk = isoWeek(dkey); let n=0;
       labDays.forEach(dd=>{ if(isoWeek(dd.key)===wk){ const a=getA(pid,dd.key); if(a&&a.t) n++; } });
-      return n + (tardeOtroMes(pid,dkey) ? 1 : 0);   // v233: también la del mes de al lado
+      return n + (tardeOtroMes(pid,dkey) ? 1 : 0) + (guardiaLVSemana(pid,dkey) ? 1 : 0);   // v233: también la del mes de al lado; v234: la guardia L-V cuenta como tarde
     };
     let progress=true, safety=0;
     while(progress && safety++<3000){
@@ -11019,7 +11024,7 @@ function generateMonth(mode){
 
   // v227: quien se queda corto de jornada sin solución posible (consultas llenas, sin tarde) sale en el informe del generador
   state.physicians.forEach(p=>{ const f = deficit(p); if(f >= 0.75 && labDays.length)
-    missing_push(unfilled, labDays[0].key, "Jornada: a "+p.name+" le falta"+(Math.round(f)>1?"n ":" ")+Math.round(f)+" turno"+(Math.round(f)>1?"s":"")+" (sin mañana libre ni tarde posible sin repetir tarde en la semana): queda en su saldo para el mes siguiente"); });
+    missing_push(unfilled, labDays[0].key, "Jornada: a "+p.name+" le falta"+(Math.round(f)>1?"n ":" ")+Math.round(f)+" turno"+(Math.round(f)>1?"s":"")+" (sin mañana libre ni tarde posible en una semana sin otra tarde ni guardia): queda en su saldo para el mes siguiente"); });
 
   // =========================================================
   // FASE 8 (v220, decisión de Javier) · MAÑANAS PARA QUIEN NO PUEDE VENIR EL VIERNES: de lunes a jueves las
@@ -11094,9 +11099,10 @@ function generateMonth(mode){
         const wks = {}; labDays.forEach(d=>{ wks[isoWeek(d.key)] = 1; });
         for(const wk of Object.keys(wks)){
           const todas = semanaEntera(wk).filter(k=>esT(getA(Y.id,k)));
-          if(todas.length < 2) continue;
+          const conGuardia = semanaEntera(wk).some(k=>{ const a=getA(Y.id,k)||{}; return (a.f==="URG" || a.f==="URGLV") && !esFijaDe(Y.id,k); });   // v234
+          if(todas.length + (conGuardia?1:0) < 2) continue;
           const mias = labDays.filter(d=>isoWeek(d.key)===wk && esT(getA(Y.id,d.key)));
-          const dT = mias.find(d=>!tardePreferida(Y,d.dow)) || (mias.length > 1 ? mias[mias.length-1] : null);   // la que no es su día preferido
+          const dT = mias.find(d=>!tardePreferida(Y,d.dow)) || ((mias.length > 1 || conGuardia) ? mias[mias.length-1] : null);   // la que no es su día preferido
           if(!dT) continue;
           // la mañana que coge puede ser de esa semana o de otra del mes en que le quede hueco (recupera ahí lo que le faltó)
           const X = state.physicians.filter(q=>q!==Y && !esDeRHB(q))
@@ -11112,7 +11118,7 @@ function generateMonth(mode){
             // tarde para x otro día de esa semana en que tiene mañana
             const E = semana.filter(d=>d.key!==D.key && d.dow!==5).sort((a,b)=>(tardePreferida(x,b.dow)?1:0)-(tardePreferida(x,a.dow)?1:0)).find(d=>{
               const a=getA(x.id,d.key); if(!a || !a.m || a.t || a.f) return false;
-              return !blockedOn(x,d,"t") && notAbsent(x,d.key) && !tardeContigua(x,d.key) && !!altLibre(d.key); });
+              return !blockedOn(x,d,"t") && notAbsent(x,d.key) && !tardeContigua(x,d.key) && !guardiaLVSemana(x.id,d.key) && !!altLibre(d.key); });
             if(!E) continue;
             const cD = getA(x.id,D.key).m;
             const ax = Object.assign({}, getA(x.id,D.key)); ax.m = null;
@@ -11182,7 +11188,7 @@ function generateMonth(mode){
             if(!D) continue;
             const E = labDays.filter(d=>isoWeek(d.key)===isoWeek(D.key) && d.key!==D.key && d.dow!==5).find(d=>{
               const a=getA(X.id,d.key); if(!a || !a.m || a.t || a.f) return false;
-              return !blockedOn(X,d,"t") && notAbsent(X,d.key) && !tardeContigua(X,d.key) && !!altLibre(d.key); });
+              return !blockedOn(X,d,"t") && notAbsent(X,d.key) && !tardeContigua(X,d.key) && !guardiaLVSemana(X.id,d.key) && !!altLibre(d.key); });
             if(!E) continue;
             const cD = getA(X.id,D.key).m;
             const ax = Object.assign({}, getA(X.id,D.key)); ax.m = null;
