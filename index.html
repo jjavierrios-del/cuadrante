@@ -1712,7 +1712,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v241";
+const APP_VERSION = "v242";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -8708,6 +8708,60 @@ function viewAdmRotConfig(){
   }
   return h + '</div>';
 }
+// v242 (Javier): reglas del generador explicadas en la ventana «Generar cuadrante» (mismo contenido que el documento «Cómo se genera el mes»)
+const REGLAS_GEN = [
+  ["Preparación", [
+    "Al regenerar se borra lo generado antes en el mes; se conserva lo puesto a mano, las ausencias, lo que viene de los repartos y los tráficos.",
+    "Objetivo de turnos de cada uno: laborables del mes × % de contrato, más o menos lo que arrastra del año (como mucho un 25 %).",
+    "Mes marcado en la tarjeta EXT (Equipo): urgencias EXT y prioridad RHB. Sin marcar: todas las guardias del servicio y los de RHB hacen INT/RXI como el resto."]],
+  ["Guardias", [
+    "EXT según su cadencia (solo en los meses marcados).",
+    "Guardias fijas semanales.",
+    "ADM fijo por turnos.",
+    "Fines de semana y festivos (URGF) por rondas; no cuentan como turno.",
+    "Lunes a viernes: URGLV los lunes, viernes y junto a festivos; URG el resto. Cuentan 2 turnos. Una por semana, nunca dos días seguidos, como mucho 2 en 6 días y nunca pegada a una tarde.",
+    "Con prioridad RHB, a uno de RHB no se le da la guardia si dejaría una RHB vacía esa semana (si otro puede hacerla).",
+    "Antes que dejar un día sin guardia se permite pasar el tope semanal en un turno."]],
+  ["Consultas de mañana", [
+    "RHB primero (con prioridad RHB), con el cupo de tardes de RHB.",
+    "RXI de los jueves, a quien menos lleva en el año.",
+    "Tarde del día preferido, una por semana (la guardia entre semana cuenta como la tarde de esa semana).",
+    "INT diaria, a quien menos intervención (INT + RXI) lleva en el año.",
+    "RHB después (sin prioridad RHB): las que no se puedan cubrir quedan vacías.",
+    "Tardes de RHB, en proporción a la jornada y siempre el día de su RHB de mañana.",
+    "ORT del mes y ALRU de cada semana (semana entera, aunque cruce de mes), a quien menos lleva.",
+    "Prioridad a quien tiene pocos días; después el resto de mañanas hasta el mínimo, primero la consulta habitual.",
+    "Tardes generales: como mucho una por semana, en un día en que ya viene de mañana."]],
+  ["Completar jornada (semana a semana, primero las semanas en que más falta)", [
+    "Una mañana libre.",
+    "Una tarde si esa semana no tiene otra ni guardia (primero un día en que ya viene de mañana).",
+    "Otro con AL ese día se pasa a otro día de la semana con consulta libre y le deja su mañana.",
+    "Intercambio: otro le cede su AL (o su INT/RXI si es de RHB) y hace la tarde otro día de esa semana en que ya viene. Nadie viene solo por la tarde.",
+    "Tarde sin mañana si todas las consultas de mañana están llenas.",
+    "Si la semana sigue corta, una tarde esa misma semana aunque tenga guardia, nunca pegada a ella.",
+    "Último recurso para quien no es de RHB: una RHB que haya quedado libre ese día.",
+    "Un turno por encima del tope semanal solo si le falta jornada contando semanas enteras (no se recupera el desfase contable entre meses).",
+    "Si aun así falta, sale en el informe y queda en su saldo."]],
+  ["Ajustes finales (no cambian el total de nadie)", [
+    "Quien no puede venir el viernes cambia una mañana con quien sí puede.",
+    "Segundas tardes en una semana: se quitan con un intercambio.",
+    "Una AL de alguien de RHB se cambia por la INT/RXI de otro ese día.",
+    "Las tardes del año se igualan en proporción a la jornada (sin tocar las del día preferido).",
+    "Repaso de ALRU: las semanas que se quedaron cortas se completan pasando una AL a ALRU.",
+    "Repaso semanal: cada semana se completa en esa misma semana (con guardia, primero el intercambio).",
+    "La última semana del mes, si sigue en el siguiente, se completa ya."]],
+  ["Cierre", [
+    "Se guarda la foto del mes para las estadísticas y se muestra el informe con lo que no se ha podido cubrir."]]
+];
+const REGLAS_TRANSV = ["Tope de turnos por semana", "Una tarde por semana", "Guardia L-V = tarde de esa semana", "Nunca dos tardes seguidas", "Nunca tarde en viernes",
+  "Máx. 1 guardia por semana y 2 en 6 días", "Bloqueos de mañana, tarde o día completo", "Vacaciones, permisos y bajas", "No disponibilidades", "Festivos y semanas partidas entre meses",
+  "Saldo del año y cómputo mensual", "Reparto equitativo anual (guardias, INT, ALRU, ORT, tardes)", "Máx. 8 consultas físicas de mañana",
+  "Perfiles: quién no hace RHB, INT, RXI, ALRU, ORT o guardias", "Reducciones de jornada", "Prioridad RHB y EXT por meses"];
+function viewReglasGenerar(){
+  return '<details style="margin-top:8px;font-size:13px"><summary style="cursor:pointer;font-weight:600;color:var(--teal-700)">Ver todas las reglas del generador</summary>'+
+    REGLAS_GEN.map((e,i)=>'<p style="margin:10px 0 2px"><b>'+(i+1)+'. '+esc(e[0])+'</b></p><ol style="margin:0;padding-left:20px">'+e[1].map(x=>'<li style="margin:2px 0">'+esc(x)+'</li>').join("")+'</ol>').join("")+
+    '<p style="margin:10px 0 2px"><b>Reglas que se comprueban en cada paso</b></p><p class="muted" style="margin:0">'+REGLAS_TRANSV.map(esc).join(" · ")+'</p></details>';
+}
 function viewExtConfig(){
   if(MODE!=="editor") return '';
   const c = extCfg();
@@ -9184,11 +9238,12 @@ function viewAjustes(){
     'Urgencias todos los días (URG en laborables · URGF en sábados, domingos y festivos)</label>'+
     '<label class="row" style="margin-top:10px;font-size:14px">Consultas físicas de mañana (máximo simultáneo):'+
     '<input type="number" min="1" max="20" value="'+(state.settings.maxMorning||8)+'" data-field="maxmorning" style="width:64px;text-align:center"></label>'+
-    '<p class="muted" style="font-size:12px;margin-top:4px">Despachos disponibles a la vez por la mañana. Se ocupan por orden de prioridad: RHB1, RHB2, ALINTER, ALRU y ORT primero; los AL cubren lo que sobre. Cuando se llenan, el resto de facultativos pasan a la tarde. RXINT no ocupa consulta física.</p>'+
+    '<p class="muted" style="font-size:12px;margin-top:4px">Consultas físicas disponibles a la vez por la mañana (nunca se supera). Se reparten en este orden: RHB (si el mes tiene prioridad RHB), RXI, INT, ORT, ALRU y después las AL. Cuando se llenan, quien necesita turnos los completa con una tarde o con un intercambio. RXI y ADM no ocupan consulta física.</p>'+
     '<label class="row" style="margin-top:10px;font-size:14px">Mínimo de consultas de mañana a cubrir:'+
     '<input type="number" min="0" max="20" value="'+(state.settings.minMorning||8)+'" data-field="minmorning" style="width:64px;text-align:center"></label>'+
     '<label class="row" style="margin-top:10px;font-size:14px">Consultas de ALRU por semana:'+
     '<input type="number" min="0" max="10" value="'+(state.settings.alruPerWeek!==undefined?state.settings.alruPerWeek:2)+'" data-field="alruweek" style="width:64px;text-align:center"></label>'+
+    '<p class="muted" style="font-size:12px;margin-top:2px">Por semana entera (aunque cruce de mes), a quien menos lleva en el año entre quienes la hacen (interruptor ALRU en Equipo).</p>'+
     '<label class="row" style="margin-top:10px;font-size:14px;cursor:pointer"><input type="checkbox" data-field="alinterdaily" '+(state.settings.alinterDaily!==false?"checked":"")+' style="accent-color:var(--teal-700)"> Asignar una consulta de ALINTER cada día laborable</label>'+
     '<label class="row between" style="margin-top:12px;font-size:14px">El cómputo anual empieza en'+
     '<select data-field="computefrom" style="padding:6px;border:1px solid var(--slate-300);border-radius:8px">'+
@@ -9197,7 +9252,7 @@ function viewAjustes(){
     '<p class="muted" style="font-size:12px;margin-top:4px">Los meses anteriores a este no cuentan para el saldo ni se compensan. Ponlo en el mes en que empezaste a usar la herramienta para que cuadrantes antiguos o de prueba no alteren los objetivos.</p>'+
     '<label class="row between" style="margin-top:12px;font-size:14px">Consultas de ORT al mes'+
     '<input type="number" min="0" max="10" value="'+(state.settings.ortMonthly!==undefined?state.settings.ortMonthly:1)+'" data-field="ortmonthly" style="width:64px;text-align:center"></label>'+
-    '<p class="muted" style="font-size:12px;margin-top:2px">El generador colocará ese número de ALRU cada semana natural, repartidas entre quienes la realizan (interruptor ALRU en Equipo).</p>'+
+    '<p class="muted" style="font-size:12px;margin-top:2px">El generador coloca ese número de ORT cada mes, a quien menos lleva en el año entre quienes la hacen (interruptor ORT en Equipo).</p>'+
     '<p class="muted" style="margin-top:12px">Consultas de mañana que cuentan para el mínimo (pool):</p>'+
     '<div class="optgrid req" style="grid-template-columns:repeat(auto-fill,minmax(84px,1fr));margin-top:8px">'+
     MORNING.map(c=>'<button class="chip '+(state.settings.required[c.code]?c.cls+" on":"")+'" data-action="toggle-required" data-code="'+c.code+'">'+c.code+'</button>').join("")+
@@ -9663,7 +9718,7 @@ function renderModal(){
     }else{
       root.innerHTML = '<div class="overlay" data-action="close-modal"><div class="modal" data-stop="1">'+
         '<div class="row between"><b>Generar cuadrante · '+MONTHS[ui.month]+' '+state.year+'</b><button class="icon" data-action="close-modal" style="font-size:16px">✕</button></div>'+
-        '<p class="muted" style="margin-top:8px;font-size:13px">Cada día se asigna una urgencia (URG en laborables, con libranza al día siguiente; URGF en sábados, domingos y festivos, retribuida como extra y sin libranza), repartida equitativamente solo entre quienes hacen urgencias. En laborables se cubre además el mínimo de consultas de mañana del pool y las tardes obligatorias, respetando ausencias, días bloqueados y consultas habituales, y equilibrando la carga según el % de contrato.</p>'+
+        '<p class="muted" style="margin-top:8px;font-size:13px">El generador rellena el mes en 6 etapas y cada pasada respeta lo que han puesto las anteriores: primero las guardias, después las consultas de mañana, luego completa la jornada de cada uno semana a semana y termina con unos ajustes. URG y URGLV cuentan 2 turnos; URGF no cuenta como turno. Lo puesto a mano, las ausencias, los repartos y los tráficos se respetan.</p>'+viewReglasGenerar()+
         '<label class="row" style="margin-top:12px;font-size:14px;cursor:pointer"><input type="radio" name="genmode" value="fill" checked style="accent-color:var(--teal-700)"> Solo rellenar huecos (respeta lo ya asignado)</label>'+
         '<label class="row" style="margin-top:8px;font-size:14px;cursor:pointer"><input type="radio" name="genmode" value="regen" style="accent-color:var(--teal-700)"> Regenerar el mes (borra consultas, URG, URGF y libranzas automáticas; conserva vacaciones, bajas y permisos)</label>'+
         (function(){ const e = custEstadoGen(state.year, ui.month); if(!e) return '';
