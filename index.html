@@ -377,16 +377,22 @@ async function fetchDatosServidor(){
 const KEY_CLAVE_COPIA = "cuadrante-clave-copia-v1";
 function claveCopiaLocal(){ try{ return localStorage.getItem(KEY_CLAVE_COPIA)||""; }catch(e){ return ""; } }
 let CLAVE_COPIA_PEDIDA = false;
+// v247: además de guardarla, que el servidor apunte a nombre de quién está (también el coordinador). Si ya se tiene
+// pero aún no consta para la persona identificada en este dispositivo, se pide otra vez una sola vez.
+const KEY_CLAVE_COPIA_PID = "cuadrante-clave-copia-pid-v1";
+const pidCopia = ()=> esAdministrativo() ? PID_AVISOS_ADMVO : (miPid()||"");
 async function claveCopiaAsegurar(){
-  if(claveCopiaLocal() || CLAVE_COPIA_PEDIDA) return;
+  let apuntado = ""; try{ apuntado = localStorage.getItem(KEY_CLAVE_COPIA_PID)||""; }catch(e){}
+  if((claveCopiaLocal() && (apuntado===pidCopia() || !pidCopia())) || CLAVE_COPIA_PEDIDA) return;
   const url = ((state.buzon||{}).url||"").replace(/\/+$/,""), cl = claveDatos();
   if(!url || !cl || DATOS_CLAVE_MALA || servidorEnPausa()) return;
   CLAVE_COPIA_PEDIDA = true;
   try{
-    const r = await fetchTiempo(url+"/clave-copia?clave="+encodeURIComponent(cl)+"&pid="+encodeURIComponent(MODE==="editor"?"":(esAdministrativo()?PID_AVISOS_ADMVO:(miPid()||"")))+"&t="+Date.now(), {cache:"no-store"}, 6000);
-    if(!r.ok) return; const d = await r.json().catch(()=>null);
-    if(d && d.k){ try{ localStorage.setItem(KEY_CLAVE_COPIA, d.k); }catch(e){} }
-  }catch(e){}
+    const r = await fetchTiempo(url+"/clave-copia?clave="+encodeURIComponent(cl)+"&pid="+encodeURIComponent(pidCopia())+"&t="+Date.now(), {cache:"no-store"}, 6000);
+    if(!r.ok){ CLAVE_COPIA_PEDIDA = false; return; }
+    const d = await r.json().catch(()=>null);
+    if(d && d.k){ try{ localStorage.setItem(KEY_CLAVE_COPIA, d.k); localStorage.setItem(KEY_CLAVE_COPIA_PID, pidCopia()); }catch(e){} }
+  }catch(e){ CLAVE_COPIA_PEDIDA = false; }
 }
 function copiaCifradaUrl(){ const raw = repoRawUrl(); return raw ? raw.replace(/data\.json$/, "datos.cifrado.bin") : "datos.cifrado.bin"; }
 // Descarga y descifra la copia. Devuelve {datos, sello} o {error}.
@@ -1754,7 +1760,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v246";
+const APP_VERSION = "v247";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -9007,6 +9013,10 @@ function viewEquipo(){
     ui.lectores = {cargando:true};
     repServidor("/lectores?admin="+encodeURIComponent(buzonClaveAdmin())+"&t="+Date.now()).then(d=>{ ui.lectores = d.error ? {error:d.error} : {lista:d.lectores||{}, copia:d.copia||null}; if(ui.tab==="equipo") render(); });
     // v246: ¿la copia cifrada de reserva se abre en este dispositivo y está al día?
+  }
+  // v246/v247: ¿la copia cifrada de reserva se abre en este dispositivo y está al día? Se vuelve a mirar cada vez que se abre Equipo (como mucho cada 30 s)
+  if(ui.lectores && ui.lectores.lista && (!ui.copiaCifAt || Date.now()-ui.copiaCifAt > 30000)){
+    ui.copiaCifAt = Date.now();
     claveCopiaAsegurar().then(()=>leerCopiaCifrada()).then(c=>{ ui.copiaCif = c; if(ui.tab==="equipo") render(); });
   }
   if(ui.lectores && ui.lectores.lista){
@@ -9017,7 +9027,8 @@ function viewEquipo(){
       (L[PID_AVISOS_ADMVO] ? ' Administración: ✓.' : ' Administración: aún no.')+'</p>'+
       (function(){ // v246: copia cifrada de reserva
         const C = ui.lectores.copia; if(!C) return '';
-        const sinC = state.physicians.filter(p=>!C[p.id]), c = ui.copiaCif;
+        const yoC = claveCopiaLocal() ? miPid() : "";      // este dispositivo ya la tiene
+        const sinC = state.physicians.filter(p=>!C[p.id] && p.id!==yoC), c = ui.copiaCif;
         const estado = !c ? 'comprobando…' : c.error ? '⚠ en este dispositivo no se abre ('+esc(c.error)+')'
           : (c.sello && PUBLISHED_AT && c.sello===PUBLISHED_AT ? '✓ se abre en este dispositivo y está al día' : '✓ se abre en este dispositivo (se pone al día al publicar)');
         return '<p style="font-size:13px;margin-top:6px"><b>Copia cifrada de reserva</b> (por si el servidor no responde): '+estado+'. '+

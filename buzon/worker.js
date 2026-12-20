@@ -1190,7 +1190,7 @@ async function atender(request, env, ctx) {
         const cl = url.searchParams.get("clave") || "";
         if (!cl || ![env.CLAVE_PUBLICAR, env.CLAVE_ENVIO, env.CLAVE_ADMVO].some((c) => c && c === cl)) return json({ error: "Contraseña incorrecta." }, 403);
         const pidC = url.searchParams.get("pid") || "";        // quién la tiene ya (para la tarjeta del coordinador)
-        if (/^([a-z0-9]{4,16}|__admvo__)$/.test(pidC) && (cl === env.CLAVE_ENVIO || cl === env.CLAVE_ADMVO)) await env.BUZON.put("ccop:" + pidC, new Date().toISOString());
+        if (/^([a-z0-9]{4,16}|__admvo__)$/.test(pidC)) await env.BUZON.put("ccop:" + pidC, new Date().toISOString());     // v247: también el coordinador (su clave ya se ha comprobado arriba)
         return json({ ok: true, k: await claveCopia(env), archivo: ARCHIVO_CIFRADO });
       }
 
