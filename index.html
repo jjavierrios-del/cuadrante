@@ -345,6 +345,10 @@ function repoRawUrl(){
 // (coordinador: la de publicar; administración: la suya; compañeros: la de envío). Si no hay clave
 // o el servidor no contesta, se sigue leyendo lo publicado en GitHub, como siempre.
 let DATOS_CLAVE_MALA = false;
+// v248 (fase 3 · paso 3): la dirección del servidor ya no llega en el archivo público, así que un dispositivo nuevo la
+// necesita de serie. No es secreta: sin clave el servidor no da nada.
+const BUZON_POR_DEFECTO = "https://buzon-cuadrante.jjavierrios.workers.dev";
+const buzonUrl = ()=> (((state.buzon||{}).url) || BUZON_POR_DEFECTO).replace(/\/+$/,"");
 // v207: nunca esperar al servidor sin límite. Si no contesta a tiempo (p. ej. bloqueos de Cloudflare
 // de algunas operadoras durante el fútbol), se sigue con lo publicado y no se le vuelve a esperar en 2 min.
 let SRV_FALLO_HASTA = 0;
@@ -361,10 +365,10 @@ function claveDatos(){
   return claveEnvio();
 }
 async function fetchDatosServidor(){
-  const url = ((state.buzon||{}).url||"").replace(/\/+$/,""), cl = claveDatos();
+  const url = buzonUrl(), cl = claveDatos();
   if(!url || !cl || DATOS_CLAVE_MALA || servidorEnPausa()) return null;
   try{
-    const r = await fetchTiempo(url+"/datos?clave="+encodeURIComponent(cl)+"&pid="+encodeURIComponent(miPid()||"")+"&t="+Date.now(), {cache:"no-store"}, 5000);
+    const r = await fetchTiempo(url+"/datos?clave="+encodeURIComponent(cl)+"&pid="+encodeURIComponent(esAdministrativo()?PID_AVISOS_ADMVO:(miPid()||""))+"&v="+APP_VERSION+"&t="+Date.now(), {cache:"no-store"}, 5000);
     if(r.status===403){ DATOS_CLAVE_MALA = true; return null; }     // no insistir: cuenta como intento fallido
     if(!r.ok) return null;
     const d = await r.json().catch(()=>null);
@@ -384,14 +388,15 @@ const pidCopia = ()=> esAdministrativo() ? PID_AVISOS_ADMVO : (miPid()||"");
 async function claveCopiaAsegurar(){
   let apuntado = ""; try{ apuntado = localStorage.getItem(KEY_CLAVE_COPIA_PID)||""; }catch(e){}
   if((claveCopiaLocal() && (apuntado===pidCopia() || !pidCopia())) || CLAVE_COPIA_PEDIDA) return;
-  const url = ((state.buzon||{}).url||"").replace(/\/+$/,""), cl = claveDatos();
+  const url = buzonUrl(), cl = claveDatos();
   if(!url || !cl || DATOS_CLAVE_MALA || servidorEnPausa()) return;
   CLAVE_COPIA_PEDIDA = true;
   try{
     const r = await fetchTiempo(url+"/clave-copia?clave="+encodeURIComponent(cl)+"&pid="+encodeURIComponent(pidCopia())+"&t="+Date.now(), {cache:"no-store"}, 6000);
     if(!r.ok){ CLAVE_COPIA_PEDIDA = false; return; }
     const d = await r.json().catch(()=>null);
-    if(d && d.k){ try{ localStorage.setItem(KEY_CLAVE_COPIA, d.k); localStorage.setItem(KEY_CLAVE_COPIA_PID, pidCopia()); }catch(e){} }
+    if(d && d.k){ try{ localStorage.setItem(KEY_CLAVE_COPIA, d.k); localStorage.setItem(KEY_CLAVE_COPIA_PID, pidCopia()); }catch(e){}
+      quienActualizar(); }      // v248: que el aviso del móvil también pueda leer la copia cifrada
   }catch(e){ CLAVE_COPIA_PEDIDA = false; }
 }
 function copiaCifradaUrl(){ const raw = repoRawUrl(); return raw ? raw.replace(/data\.json$/, "datos.cifrado.bin") : "datos.cifrado.bin"; }
@@ -410,18 +415,13 @@ async function leerCopiaCifrada(){
     return (datos && datos.assignments) ? {datos, sello:datos.publishedAt||""} : {error:"contenido inesperado"};
   }catch(e){ return {error:"no se puede descifrar"}; }
 }
+// v248 (fase 3 · paso 3): el cuadrante ya no se lee del archivo público. Primero el servidor, con la clave de este
+// dispositivo; si no contesta (p. ej. bloqueos de Cloudflare), la copia cifrada de GitHub, descifrada aquí.
+let LEIDO_DE_COPIA = false;
 async function fetchPublished(){
-  const t = Date.now();
-  const srv = await fetchDatosServidor(); if(srv){ claveCopiaAsegurar(); return srv; }
-  const raw = repoRawUrl();
-  if(raw){
-    try{
-      const r = await fetch(raw+"?t="+t, {cache:"no-store"});
-      if(r.ok) return await r.json();
-    }catch(e){ /* sin conexión o repositorio privado: probamos con Pages */ }
-  }
-  const r2 = await fetch("data.json?t="+t, {cache:"no-store"});
-  if(r2.ok) return await r2.json();
+  const srv = await fetchDatosServidor(); if(srv){ LEIDO_DE_COPIA = false; claveCopiaAsegurar(); return srv; }
+  const c = await leerCopiaCifrada();
+  if(c && c.datos){ LEIDO_DE_COPIA = true; return c.datos; }
   return null;
 }
 
@@ -664,7 +664,9 @@ async function ghPublish(manual){
     if(pubAgain){ pubAgain = false; ghPublish(false); }
     return;
   }
-  if(!SYNC.owner || !SYNC.repo || !SYNC.token){ if(manual) setSave("⚠ Configura la publicación en Ajustes"); return; }
+  // v248 (fase 3): ya no se publica directamente en GitHub (escribiría el cuadrante en el repositorio público).
+  if(manual) setSave("⚠ Configura el buzón (servidor) en Ajustes para publicar");
+  if(true) return;
   if(!manual && !state.physicians.length) return; // no publicar un cuadrante vacío por accidente
   if(pubBusy){ pubAgain = true; return; }        // nunca dos publicaciones a la vez
   pubBusy = true;
@@ -1178,17 +1180,10 @@ function mesesArchivables(){
     return q.cambiosAdm.length || q.solicitudes.length || q.historial || q.registro.length;
   });
 }
-function archivoUrls(mk){
-  const raw = repoRawUrl();
-  const out = [];
-  if(raw) out.push(raw.replace(/data\.json$/, "archivo/"+mk+".json")+"?t="+Date.now());
-  out.push("archivo/"+mk+".json");
-  return out;
-}
 // Lee un mes del archivo. Devuelve {ok:true, datos:{…}|null} o {ok:false} si no se ha podido saber.
 async function archivoLeer(mk){
   // v202: primero el servidor, con la clave de este dispositivo
-  const url = ((state.buzon||{}).url||"").replace(/\/+$/,""), cl = claveDatos();
+  const url = buzonUrl(), cl = claveDatos();
   if(url && cl && !DATOS_CLAVE_MALA && !servidorEnPausa()){
     try{
       const r = await fetchTiempo(url+"/archivo?mes="+encodeURIComponent(mk)+"&clave="+encodeURIComponent(cl)+"&t="+Date.now(), {cache:"no-store"}, 6000);
@@ -1196,17 +1191,7 @@ async function archivoLeer(mk){
       else if(r.ok){ const d = await r.json().catch(()=>null); if(d && d.ok && Object.prototype.hasOwnProperty.call(d, "datos")) return {ok:true, datos:(d.datos && typeof d.datos==="object") ? d.datos : null}; }
     }catch(e){ servidorFallo(); }
   }
-  let alguno404 = false;
-  for(const u of archivoUrls(mk)){
-    try{
-      const r = await fetch(u, {cache:"no-store"});
-      if(r.ok){
-        const d = await r.json().catch(()=>null);
-        if(d && typeof d==="object" && (d.cambiosAdm || d.solicitudes || d.historial || d.registro)) return {ok:true, datos:d};
-      }else if(r.status===404){ alguno404 = true; }
-    }catch(e){}
-  }
-  return alguno404 ? {ok:true, datos:null} : {ok:false};
+  return {ok:false};      // v248: el archivo ya no se lee del repositorio público; sin servidor no se puede saber
 }
 async function archivarMes(mk){
   const q = archivoPaquete(mk);
@@ -1760,7 +1745,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v247";
+const APP_VERSION = "v248";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -6638,10 +6623,16 @@ function avisosVolcar(alSalir){
 // Lo que necesita el service worker para componer el aviso. v199: a un compañero se le guarda también
 // la clave de envío (ya está en este dispositivo), para leer su recordatorio de custodia del servidor.
 function quienAvisos(pid){
-  const q = {pid: pid, buzon: (state.buzon||{}).url||""};
+  const q = {pid: pid, buzon: buzonUrl()};
   if(pid && pid!==PID_AVISOS_COORD && pid!==PID_AVISOS_ADMVO){ const c = claveEnvio(); if(c) q.clave = c; }
   const cd = claveDatos(); if(cd) q.claveDatos = cd;          // v202: para leer los datos del servidor
+  const cc = claveCopiaLocal(); if(cc) q.claveCopia = cc;     // v248: plan B del aviso, la copia cifrada
+  q.copia = copiaCifradaUrl();
   return q;
+}
+function quienActualizar(){
+  try{ const gA = avisosGuardados(); if(gA && gA.pid && "caches" in window){
+    caches.open("cuadrante-avisos").then(c=>c.put("./__quien.json", new Response(JSON.stringify(quienAvisos(gA.pid)), {headers:{"Content-Type":"application/json"}}))).catch(()=>{}); } }catch(e){}
 }
 // ---- Abrir la aplicación en la pantalla del aviso (v180) ----
 function abrirDesdeAviso(ir){
@@ -9011,7 +9002,7 @@ function viewEquipo(){
   // v202: quién lee ya los datos del servidor con su clave (fase 2 de los datos privados)
   if(!ui.lectores && buzonClaveAdmin() && (state.buzon||{}).url){
     ui.lectores = {cargando:true};
-    repServidor("/lectores?admin="+encodeURIComponent(buzonClaveAdmin())+"&t="+Date.now()).then(d=>{ ui.lectores = d.error ? {error:d.error} : {lista:d.lectores||{}, copia:d.copia||null}; if(ui.tab==="equipo") render(); });
+    repServidor("/lectores?admin="+encodeURIComponent(buzonClaveAdmin())+"&t="+Date.now()).then(d=>{ ui.lectores = d.error ? {error:d.error} : {lista:d.lectores||{}, copia:d.copia||null, version:d.version||null}; if(ui.tab==="equipo") render(); });
     // v246: ¿la copia cifrada de reserva se abre en este dispositivo y está al día?
   }
   // v246/v247: ¿la copia cifrada de reserva se abre en este dispositivo y está al día? Se vuelve a mirar cada vez que se abre Equipo (como mucho cada 30 s)
@@ -9034,6 +9025,14 @@ function viewEquipo(){
         return '<p style="font-size:13px;margin-top:6px"><b>Copia cifrada de reserva</b> (por si el servidor no responde): '+estado+'. '+
           (sinC.length ? 'Aún no tienen su clave ('+sinC.length+'): <b>'+sinC.map(p=>esc(p.name)).join(", ")+'</b>; la reciben solos al abrir la app.' : '✓ Todo el equipo tiene ya su clave.')+
           (C[PID_AVISOS_ADMVO] ? ' Administración: ✓.' : ' Administración: aún no.')+'</p>';
+      })()+
+      (function(){ // v248: quién lee ya con la versión que no usa el archivo público (requisito para cerrarlo)
+        const V = ui.lectores.version; if(!V) return '';
+        const MIN = "v248", al = v=> !!v && Number(String(v).slice(1)) >= Number(MIN.slice(1));
+        const sinV = state.physicians.filter(p=>!al(V[p.id]));
+        return '<p style="font-size:13px;margin-top:6px"><b>Versión '+MIN+' o posterior</b> (necesaria para cerrar el archivo público): '+
+          (sinV.length ? 'aún no ('+sinV.length+'): <b>'+sinV.map(p=>esc(p.name)+(V[p.id]?' ('+esc(V[p.id])+')':'')).join(", ")+'</b>. Basta con que abran la app; si no la ven, que la cierren y la vuelvan a abrir.' : '✓ todo el equipo.')+
+          (al(V[PID_AVISOS_ADMVO]) ? ' Administración: ✓.' : ' Administración: aún no.')+'</p>';
       })()+'</div>';
   }
   html += viewExtConfig();
@@ -13705,6 +13704,10 @@ async function boot(){
   try{
     published = await fetchPublished();
   }catch(e){ /* sin publicación o sin conexión */ }
+  // v248: un dispositivo nuevo, sin datos ni clave, ya no puede leer el archivo público: se le pide la clave una vez
+  if(!published && !hasLocal && !claveDatos()){
+    if(pedirClaveEnvio()){ try{ published = await fetchPublished(); }catch(e){} }
+  }
   // Un dispositivo sin datos propios (o en ventana privada) SIEMPRE empieza en modo consulta,
   // aunque no se haya podido descargar la publicación.
   if(!hasLocal) MODE = "viewer";
@@ -13756,8 +13759,7 @@ async function boot(){
   if(MODE==="editor"){ regRebase(); try{ const antesL = JSON.stringify(state.rotantesLeyenda); rotCambiosAlDia(); if(JSON.stringify(state.rotantesLeyenda)!==antesL) save(); }catch(e){} }   // v201 registro; v210 nombres al día
   abrirDesdeDireccion();                 // si se ha abierto tocando un aviso, va a su pantalla
   // v190: los dispositivos con avisos guardan también la dirección del servidor (para leer el motivo)
-  try{ const gA = avisosGuardados(); if(gA && gA.pid && (state.buzon||{}).url && "caches" in window){
-    caches.open("cuadrante-avisos").then(c=>c.put("./__quien.json", new Response(JSON.stringify(quienAvisos(gA.pid)), {headers:{"Content-Type":"application/json"}}))).catch(()=>{}); } }catch(e){}
+  quienActualizar();
   setTimeout(()=>{ try{ copiaDiariaAuto(); }catch(e){} }, 3000);
   setTimeout(()=>{ try{ archivarPendientes(false); }catch(e){} }, 8000);
 }

@@ -163,7 +163,7 @@ const CORS = {
 // en ese caso se vuelve a leer y se aplica el cambio sobre lo más reciente.
 async function editarCuadrante(env, mensaje, modificar) {
   const rama = env.GH_BRANCH || "main";
-  const api = "https://api.github.com/repos/" + env.GH_OWNER + "/" + env.GH_REPO + "/contents/data.json";
+  const api = "https://api.github.com/repos/" + env.GH_OWNER + "/" + repoDatos(env) + "/contents/data.json";      // v248
   const cabeceras = {
     "Authorization": "Bearer " + env.GITHUB_TOKEN,
     "Accept": "application/vnd.github+json",
@@ -197,8 +197,7 @@ async function editarCuadrante(env, mensaje, modificar) {
     });
     if (guardar.ok) {
       try { await env.BUZON.put("pub-ultima", datos.publishedAt); } catch (e) { /* solo es una ayuda para detectar choques */ }
-      await espejoPrivado(env, "data.json", textoB64(texto), mensaje, datos.publishedAt);      // v202
-      await copiaCifrada(env, texto, datos.publishedAt);                                         // v246
+      await trasGuardarDatos(env, texto, textoB64(texto), mensaje, datos.publishedAt);          // v202/v246/v248
       return { ok: true, extra: r && r.extra };
     }
     if (guardar.status !== 409) {
@@ -250,6 +249,29 @@ async function espejoPrivado(env, ruta, contenidoB64, mensaje, sello) {
   }
 }
 function textoB64(texto) { return btoa(bytesABinario(new TextEncoder().encode(texto))); }
+
+// ================= SOLO REPOSITORIO PRIVADO (v248, fase 3 · paso 2) =================
+// Con DATOS_SOLO_PRIVADO = "1" (wrangler.toml) y GH_REPO_DATOS configurado, el cuadrante y el archivo se escriben y se
+// leen SOLO en el repositorio privado; al público solo va la copia cifrada (`datos.cifrado.bin`). Sin la variable, todo
+// sigue como en la fase 2 (manda el público y el privado es espejo). Volver atrás = quitar la variable y desplegar.
+const soloPrivado = (env) => env.DATOS_SOLO_PRIVADO === "1" && !!env.GH_REPO_DATOS;
+const repoDatos = (env) => soloPrivado(env) ? env.GH_REPO_DATOS : env.GH_REPO;
+// Tras escribir data.json en el repositorio que manda: espejo (fase 2) o anotar que el privado está al día (fase 3),
+// y después la copia cifrada. Nunca hace fallar la escritura principal.
+async function trasGuardarDatos(env, texto, contenidoB64, mensaje, sello) {
+  if (soloPrivado(env)) {
+    const estado = (await env.BUZON.get("espejo", "json")) || {};
+    estado.ok = { at: new Date().toISOString(), ruta: "data.json" }; if (sello) estado.datos = sello; delete estado.error;
+    await env.BUZON.put("espejo", JSON.stringify(estado));
+  } else await espejoPrivado(env, "data.json", contenidoB64, mensaje, sello);
+  await copiaCifrada(env, texto, sello);
+}
+// data.json del repositorio que manda, como texto (la API sirve también repositorios privados)
+async function leerDatosTexto(env) {
+  const r = await fetch("https://api.github.com/repos/" + env.GH_OWNER + "/" + repoDatos(env) + "/contents/data.json?ref=" + encodeURIComponent(env.GH_BRANCH || "main") + "&t=" + Date.now(), {
+    headers: { "Authorization": "Bearer " + env.GITHUB_TOKEN, "Accept": "application/vnd.github.raw", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "buzon-cuadrante" } });
+  return r;
+}
 
 // ================= COPIA CIFRADA DE RESERVA (v246, fase 3 · paso 1) =================
 // Cada escritura del cuadrante deja en el repositorio PÚBLICO `datos.cifrado.bin`: «CQC1» + iv (12 bytes) + el cuadrante
@@ -326,6 +348,7 @@ function bytesABinario(bytes) {
 //   VAPID_PRIVADA → secreto con la clave de firma (JWK). Sin él, no se envía nada.
 const PUSH_HOSTS = [/(^|\.)push\.apple\.com$/, /^fcm\.googleapis\.com$/, /^updates\.push\.services\.mozilla\.com$/, /\.notify\.windows\.com$/];
 const PID_COORD = "__coord__", PID_ADMVO = "__admvo__";
+const VER_MEM = {};       // v248: última versión anotada por persona (memoria del servidor, ahorra lecturas)
 const LECT_MEM = {};          // v202: última lectura anotada por persona en esta instancia
 const MAX_DISPOSITIVOS = 8;          // por persona
 const b64u = (buf) => {
@@ -444,7 +467,9 @@ async function vaciarCola(env) {
 async function copiaNocturna(env) {
   if (!env.GH_OWNER || !env.GH_REPO) return { hecho: false, motivo: "sin destino" };
   const rama = env.GH_BRANCH || "main";
-  const r = await fetch("https://raw.githubusercontent.com/" + env.GH_OWNER + "/" + env.GH_REPO + "/" + rama + "/data.json?t=" + Date.now());
+  // v248: con solo privado se lee del privado por la API (raw.githubusercontent no sirve repositorios privados)
+  const r = soloPrivado(env) ? await leerDatosTexto(env)
+    : await fetch("https://raw.githubusercontent.com/" + env.GH_OWNER + "/" + env.GH_REPO + "/" + rama + "/data.json?t=" + Date.now());
   if (!r.ok) return { hecho: false, motivo: "no se ha podido leer (" + r.status + ")" };
   const texto = await r.text();
   if (texto.length < 100 || texto.length > 3000000 || texto[0] !== "{") return { hecho: false, motivo: "contenido no válido" };
@@ -686,7 +711,7 @@ async function atender(request, env, ctx) {
         if (!owner || !repo) return new Response("Destino no configurado", { status: 500, headers: CORS });
 
         const crudo = "https://raw.githubusercontent.com/" + owner + "/" + repo + "/" + rama + "/data.json?t=" + Date.now();
-        const r = await fetch(crudo, { cf: { cacheTtl: 60 } });
+        const r = soloPrivado(env) ? await leerDatosTexto(env) : await fetch(crudo, { cf: { cacheTtl: 60 } });      // v248
         if (!r.ok) return new Response("No se ha podido leer el cuadrante", { status: 502, headers: CORS });
         const datos = await r.json().catch(() => null);
         if (!datos) return new Response("Cuadrante ilegible", { status: 502, headers: CORS });
@@ -1169,6 +1194,9 @@ async function atender(request, env, ctx) {
         // v202: quién lee ya con su clave (una anotación cada 6 h por persona, para no gastar escrituras)
         const pidL = url.searchParams.get("pid") || "";
         if (/^([a-z0-9]{4,16}|__admvo__)$/.test(pidL) && (cl === env.CLAVE_ENVIO || cl === env.CLAVE_ADMVO)) {
+          // v248: versión de la app con que lee (para saber cuándo todos tienen la que ya no usa el archivo público)
+          const verL = (url.searchParams.get("v") || "").slice(0, 8);
+          if (/^v\d{3,4}$/.test(verL) && VER_MEM[pidL] !== verL) { VER_MEM[pidL] = verL; if ((await env.BUZON.get("ver:" + pidL)) !== verL) await env.BUZON.put("ver:" + pidL, verL, { expirationTtl: 60 * 60 * 24 * 60 }); }
           const ahoraL = Date.now();
           if (!LECT_MEM[pidL] || ahoraL - LECT_MEM[pidL] > 6 * 3600e3) {
             LECT_MEM[pidL] = ahoraL;
@@ -1176,8 +1204,8 @@ async function atender(request, env, ctx) {
             if (!prev || ahoraL - Date.parse(prev) > 6 * 3600e3) await env.BUZON.put("lect:" + pidL, new Date(ahoraL).toISOString(), { expirationTtl: 60 * 60 * 24 * 60 });
           }
         }
-        let repoLee = env.GH_REPO;
-        if (env.GH_REPO_DATOS) { const esp = (await env.BUZON.get("espejo", "json")) || {}; const ult = await env.BUZON.get("pub-ultima"); if (esp.datos && ult && esp.datos === ult) repoLee = env.GH_REPO_DATOS; }
+        let repoLee = repoDatos(env);                                      // v248: con solo privado, siempre el privado
+        if (env.GH_REPO_DATOS && !soloPrivado(env)) { const esp = (await env.BUZON.get("espejo", "json")) || {}; const ult = await env.BUZON.get("pub-ultima"); if (esp.datos && ult && esp.datos === ult) repoLee = env.GH_REPO_DATOS; }
         const r = await fetch("https://api.github.com/repos/" + env.GH_OWNER + "/" + repoLee + "/contents/data.json?ref=" + encodeURIComponent(env.GH_BRANCH || "main") + "&t=" + Date.now(), {
           headers: { "Authorization": "Bearer " + env.GITHUB_TOKEN, "Accept": "application/vnd.github.raw", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "buzon-cuadrante" } });
         if (!r.ok) return json({ error: "No se ha podido leer el cuadrante (" + r.status + ")." }, 502);
@@ -1199,9 +1227,11 @@ async function atender(request, env, ctx) {
         if (!env.CLAVE_ADMIN || (url.searchParams.get("admin") || "") !== env.CLAVE_ADMIN) return json({ error: "Clave de administración incorrecta." }, 403);
         const out = {};
         for (const k of (await env.BUZON.list({ prefix: "lect:" })).keys) out[k.name.slice(5)] = await env.BUZON.get(k.name);
+        const version = {};                                     // v248: versión de la app con que lee cada uno
+        for (const k of (await env.BUZON.list({ prefix: "ver:" })).keys) version[k.name.slice(4)] = await env.BUZON.get(k.name);
         const copia = {};                                       // v246: quién tiene ya la clave de la copia cifrada
         for (const k of (await env.BUZON.list({ prefix: "ccop:" })).keys) copia[k.name.slice(5)] = 1;
-        return json({ ok: true, lectores: out, copia });
+        return json({ ok: true, lectores: out, copia, version });
       }
 
       // ---------- Un mes del archivo, con clave (v202) ----------
@@ -1213,7 +1243,7 @@ async function atender(request, env, ctx) {
         const leer = (repo) => fetch("https://api.github.com/repos/" + env.GH_OWNER + "/" + repo + "/contents/archivo/" + mes + ".json?ref=" + encodeURIComponent(env.GH_BRANCH || "main"), {
           headers: { "Authorization": "Bearer " + env.GITHUB_TOKEN, "Accept": "application/vnd.github.raw", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "buzon-cuadrante" } });
         let r = env.GH_REPO_DATOS ? await leer(env.GH_REPO_DATOS) : null;
-        if ((!r || !r.ok) && env.GH_REPO) r = await leer(env.GH_REPO);
+        if ((!r || !r.ok) && env.GH_REPO && !soloPrivado(env)) r = await leer(env.GH_REPO);      // v248: con solo privado, nunca del público
         if (r.status === 404) return json({ ok: true, datos: null });
         if (!r.ok) return json({ error: "No se ha podido leer el archivo (" + r.status + ")." }, 502);
         return new Response('{"ok":true,"datos":' + (await r.text()) + '}', { headers: { "Content-Type": "application/json; charset=utf-8", ...CORS } });
@@ -1265,7 +1295,7 @@ async function atender(request, env, ctx) {
         if (texto.length > 1500000) return json({ error: "Archivo demasiado grande." }, 413);
 
         const rama = env.GH_BRANCH || "main";
-        const api = "https://api.github.com/repos/" + env.GH_OWNER + "/" + env.GH_REPO + "/contents/archivo/" + mes + ".json";
+        const api = "https://api.github.com/repos/" + env.GH_OWNER + "/" + repoDatos(env) + "/contents/archivo/" + mes + ".json";      // v248
         const cabeceras = {
           "Authorization": "Bearer " + env.GITHUB_TOKEN,
           "Accept": "application/vnd.github+json",
@@ -1294,7 +1324,7 @@ async function atender(request, env, ctx) {
           const err = await guardar.text().catch(() => "");
           return json({ error: "GitHub ha rechazado el archivo (" + guardar.status + "): " + err.slice(0, 200) }, 502);
         }
-        await espejoPrivado(env, "archivo/" + mes + ".json", textoB64(texto), "Archivo del mes " + mes);      // v202
+        if (!soloPrivado(env)) await espejoPrivado(env, "archivo/" + mes + ".json", textoB64(texto), "Archivo del mes " + mes);      // v202
         return json({ ok: true, mes: mes, bytes: texto.length });
       }
 
@@ -1327,7 +1357,7 @@ async function atender(request, env, ctx) {
         cuerpo.data.publishedAt = selloPub;
 
         const rama = env.GH_BRANCH || "main";
-        const api = "https://api.github.com/repos/" + env.GH_OWNER + "/" + env.GH_REPO + "/contents/data.json";
+        const api = "https://api.github.com/repos/" + env.GH_OWNER + "/" + repoDatos(env) + "/contents/data.json";      // v248
         const cabeceras = {
           "Authorization": "Bearer " + env.GITHUB_TOKEN,
           "Accept": "application/vnd.github+json",
@@ -1370,8 +1400,7 @@ async function atender(request, env, ctx) {
         }
         try { await env.BUZON.put("pub-ultima", selloPub); } catch (e) { /* ayuda para detectar choques */ }
         // v202: copia exacta en el repositorio privado, sin hacer esperar a quien publica
-        const esp = espejoPrivado(env, "data.json", contenido, "Cuadrante publicado " + selloPub, selloPub)
-          .then(() => copiaCifrada(env, texto, selloPub));                                       // v246: después, para no chocar en GitHub
+        const esp = trasGuardarDatos(env, texto, contenido, "Cuadrante publicado " + selloPub, selloPub);      // v202/v246/v248
         if (ctx && ctx.waitUntil) ctx.waitUntil(esp); else await esp;
         return json({ ok: true, publicado: selloPub, avisados: destinos.length });
       }

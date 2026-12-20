@@ -1,4 +1,4 @@
-const CACHE = "cuadrante-pwa-v247";
+const CACHE = "cuadrante-pwa-v248";
 const ASSETS = ["./", "./index.html", "./avisos-comun.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./icon-180.png"];
 
 self.addEventListener("install", (e) => {
@@ -56,15 +56,18 @@ self.addEventListener("fetch", (e) => {
 // ---------- Avisos al móvil (v178, v179) ----------
 // El servidor manda un «toque» sin contenido. Aquí, en el dispositivo, se lee el cuadrante
 // publicado, se compara con lo último que este dispositivo vio y se compone el texto.
-function avisoUrlDatos() {
+// v248 (fase 3): el cuadrante ya no está en el archivo público. Si el servidor no contesta, se lee la copia cifrada
+// de GitHub con la clave que la app dejó en __quien.json y se descifra aquí («CQC1» + iv + AES-GCM).
+async function avisoCopiaCifrada(quien) {
+  if (!quien || !quien.claveCopia || !quien.copia || !(self.crypto && crypto.subtle)) return null;
   try {
-    const h = self.location.hostname.split(".");
-    const seg = self.location.pathname.split("/").filter(Boolean);
-    if (h.length > 2 && h[1] === "github" && h[2] === "io" && seg.length) {
-      return "https://raw.githubusercontent.com/" + h[0] + "/" + seg[0] + "/main/data.json?t=" + Date.now();
-    }
-  } catch (e) { /* sigue con la dirección local */ }
-  return "./data.json?t=" + Date.now();
+    const r = await fetch(quien.copia + "?t=" + Date.now(), { cache: "no-store" }); if (!r.ok) return null;
+    const f = new Uint8Array(await r.arrayBuffer());
+    if (f.length < 32 || String.fromCharCode(f[0], f[1], f[2], f[3]) !== "CQC1") return null;
+    const k = await crypto.subtle.importKey("raw", Uint8Array.from(atob(quien.claveCopia), (c) => c.charCodeAt(0)), "AES-GCM", false, ["decrypt"]);
+    const d = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: f.subarray(4, 16) }, k, f.subarray(16))));
+    return d && d.assignments ? d : null;
+  } catch (e) { return null; }
 }
 // El cálculo de las novedades está en avisos-comun.js, compartido con la aplicación
 importScripts("./avisos-comun.js");
@@ -94,13 +97,13 @@ async function avisoPreparar(soloFoto) {
     } catch (e) { /* sin motivos: se deduce del cuadrante */ }
   }
   let d = {};
-  // v202: primero el servidor, con la clave del dispositivo; si no, lo publicado en GitHub
+  // v202: primero el servidor, con la clave del dispositivo; si no (v248), la copia cifrada de GitHub
   if (quien.buzon && quien.claveDatos) {
     try { const c = new AbortController(); const tt = setTimeout(() => c.abort(), 6000);       // v207: sin esperar sin límite
       const r = await fetch(String(quien.buzon).replace(/\/+$/, "") + "/datos?clave=" + encodeURIComponent(quien.claveDatos) + "&t=" + Date.now(), { cache: "no-store", signal: c.signal }); clearTimeout(tt);
       if (r.ok) { const x = await r.json(); if (x && x.assignments) d = x; } } catch (e) { /* se prueba con GitHub */ }
   }
-  if (!d.assignments) { try { const r = await fetch(avisoUrlDatos(), { cache: "no-store" }); if (r.ok) d = await r.json(); } catch (e) { /* sin conexión */ } }
+  if (!d.assignments) { const x = await avisoCopiaCifrada(quien); if (x) d = x; }      // v248: plan B, la copia cifrada
   try {
     const visto = soloFoto ? null : await avisoLeer("./__visto.json");
     if (!d.assignments && !motivos) return res;
