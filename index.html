@@ -126,7 +126,7 @@
   .k-urglv{background:#b91c1c; color:#ffffff}
   .k-L{background:#fed7aa; color:#7c2d12}
   .k-V{background:#6ee7b7; color:#064e3b}
-  .k-B{background:#fda4af; color:#881337}
+  .k-A, .k-B{background:#fda4af; color:#881337}
   .k-P{background:#f0abfc; color:#701a75}
 
   /* Rejilla */
@@ -277,10 +277,19 @@ const CONSULTAS = [
   {code:"URGLV",short:"URGLV",group:"F",cls:"k-urglv"},
   {code:"URGF",short:"URGF",group:"F",cls:"k-urgf"},
 ];
-const ABSENCES = {V:{label:"Vacaciones",cls:"k-V"},B:{label:"Baja / IT",cls:"k-B"},P:{label:"Permiso",cls:"k-P"}};
+const ABSENCES = {V:{label:"Vacaciones",cls:"k-V"},A:{label:"Ausencia",cls:"k-A"},P:{label:"Permiso",cls:"k-P"}};
+// v245: la antigua «B» (baja) pasa a «A» (Ausencia, sin motivo): se reconoce si aún aparece y se convierte al cargar
 // La libranza ya no se usa, pero puede existir en cuadrantes antiguos: se sigue reconociendo
-const ABSENCES_LEGACY = {L:{label:"Libranza",cls:"k-L"}};
+const ABSENCES_LEGACY = {L:{label:"Libranza",cls:"k-L"}, B:{label:"Ausencia",cls:"k-A"}};
 function absInfo(code){ return ABSENCES[code] || ABSENCES_LEGACY[code] || null; }
+// v245: convierte las ausencias «B» guardadas en «A» (cuadrante, foto de referencia e historial). Solo recorre de nuevo si cambian los objetos.
+let _migrAusRefs = [];
+function migrarAusenciasB(){
+  const refs = [state.assignments, state.baseline, state.historial];
+  if(refs.every((r,i)=>r===_migrAusRefs[i])) return; _migrAusRefs = refs;
+  const celdas = o=>{ if(!o || typeof o!=="object") return; Object.keys(o).forEach(k=>{ const v=o[k]; if(!v || typeof v!=="object") return; if(v.f==="B") v.f="A"; else if(!("m" in v) && !("t" in v) && !("f" in v)) celdas(v); }); };
+  refs.forEach(celdas);
+}
 const byCode = Object.fromEntries(CONSULTAS.map(c=>[c.code,c]));
 const MORNING = CONSULTAS.filter(c=>c.group==="M");
 const AFTERNOON = CONSULTAS.filter(c=>c.group==="T");
@@ -755,7 +764,7 @@ function officialAt(pid, dateKey){
   // Vacaciones, baja o permiso puestos después de generar el mes: ese día no se
   // trabajó, así que no puede seguir contando la consulta de la foto. Los meses
   // marcados como oficiales no se tocan: sus cifras quedan congeladas.
-  if(actual && ["V","B","P"].indexOf(actual.f)>=0 && !isOfficialMonthKey(mk)) return actual;
+  if(actual && ["V","A","B","P"].indexOf(actual.f)>=0 && !isOfficialMonthKey(mk)) return actual;
   return b[pid+"|"+dateKey];
 }
 // v170: recorre las celdas del cuadrante Y las de las fotos oficiales. Si un cambio
@@ -1712,7 +1721,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v244";
+const APP_VERSION = "v245";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -2738,6 +2747,7 @@ function applyRequestCore(r){
 
 // ------------------ Render ------------------
 function render(){
+  try{ migrarAusenciasB(); }catch(e){}
   if(MODE==="viewer" && (ui.tab==="equipo" || ui.tab==="ajustes" || ui.tab==="pendientes")) ui.tab = "cuadrante";
   renderNav();
   const main = document.getElementById("main");
@@ -5840,7 +5850,7 @@ function viewVacaciones(){
       '<span style="flex:1;min-width:110px"><span class="tiny">Tipo</span>'+
         '<select data-field="vac-tipo" style="width:100%;padding:8px;border:1px solid var(--slate-300);border-radius:8px">'+
           '<option value="V"'+((d.tipo||"V")==="V"?" selected":"")+'>Vacaciones</option>'+
-          '<option value="B"'+(d.tipo==="B"?" selected":"")+'>Baja / IT</option>'+
+          '<option value="A"'+(d.tipo==="A"||d.tipo==="B"?" selected":"")+'>Ausencia</option>'+
           '<option value="P"'+(d.tipo==="P"?" selected":"")+'>Permiso</option>'+
         '</select></span>'+
     '</div>'+
@@ -5902,16 +5912,16 @@ function viewVacaciones(){
   // ---- Totales por facultativo ----
   h += '<div class="card" style="margin-top:10px"><h2>Días de ausencia por facultativo</h2>'+
     '<div style="overflow-x:auto;margin-top:8px"><table class="stats" style="min-width:420px"><thead><tr>'+
-    '<th style="text-align:left">Facultativo</th><th>Vacaciones</th><th>Baja</th><th>Permiso</th><th>Total</th></tr></thead><tbody>';
+    '<th style="text-align:left">Facultativo</th><th>Vacaciones</th><th>Ausencia</th><th>Permiso</th><th>Total</th></tr></thead><tbody>';
   state.physicians.forEach(p=>{
-    const c = {V:0,B:0,P:0};
+    const c = {V:0,A:0,P:0};
     sems.forEach(sem=>sem.dias.forEach(dd=>{
       const a = state.assignments[p.id+"|"+dd.key];
-      if(a && a.f && c.hasOwnProperty(a.f)) c[a.f]++;
+      if(a && a.f && c.hasOwnProperty(a.f==="B"?"A":a.f)) c[a.f==="B"?"A":a.f]++;
     }));
-    const tot = c.V+c.B+c.P;
+    const tot = c.V+c.A+c.P;
     h += '<tr><td style="text-align:left"><b>'+esc(p.name)+'</b></td>'+
-      '<td>'+(c.V||"—")+'</td><td>'+(c.B||"—")+'</td><td>'+(c.P||"—")+'</td><td><b>'+(tot||"—")+'</b></td></tr>';
+      '<td>'+(c.V||"—")+'</td><td>'+(c.A||"—")+'</td><td>'+(c.P||"—")+'</td><td><b>'+(tot||"—")+'</b></td></tr>';
   });
   h += '</tbody></table></div></div>';
   return h;
@@ -6259,7 +6269,7 @@ function viewExportar(){
       '<b>Mañanas</b>: de 8:00 a 15:00 · <b>Tardes</b>: de 15:00 a 20:00 (incluida la administrativa)<br>'+
       '<b>Guardias</b>, de entre semana o de festivo: de 9:00 a 21:00<br>'+
       '<b>Consultas de Tráfico</b>: desde la hora indicada, con 4 horas de duración<br>'+
-      '<b>Vacaciones, bajas y permisos</b>: como evento de día completo</p>'+
+      '<b>Vacaciones, ausencias y permisos</b>: como evento de día completo</p>'+
     '</div>'+
     viewHorasExtras();
 }
@@ -8756,7 +8766,7 @@ const REGLAS_GEN = [
     "Se guarda la foto del mes para las estadísticas y se muestra el informe con lo que no se ha podido cubrir."]]
 ];
 const REGLAS_TRANSV = ["Tope de turnos por semana", "Una tarde por semana", "Guardia L-V = tarde de esa semana", "Nunca dos tardes seguidas", "Nunca tarde en viernes",
-  "Máx. 1 guardia por semana y 2 en 6 días", "Bloqueos de mañana, tarde o día completo", "Vacaciones, permisos y bajas", "No disponibilidades", "Festivos y semanas partidas entre meses",
+  "Máx. 1 guardia por semana y 2 en 6 días", "Bloqueos de mañana, tarde o día completo", "Vacaciones, permisos y ausencias", "No disponibilidades", "Festivos y semanas partidas entre meses",
   "Saldo del año y cómputo mensual", "Reparto equitativo anual (guardias, INT, ALRU, ORT, tardes)", "Máx. 8 consultas físicas de mañana",
   "Perfiles: quién no hace RHB, INT, RXI, ALRU, ORT o guardias", "Reducciones de jornada", "EXT por meses"];
 function viewReglasGenerar(){
