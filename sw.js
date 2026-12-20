@@ -1,4 +1,4 @@
-const CACHE = "cuadrante-pwa-v245";
+const CACHE = "cuadrante-pwa-v246";
 const ASSETS = ["./", "./index.html", "./avisos-comun.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png", "./icon-180.png"];
 
 self.addEventListener("install", (e) => {
