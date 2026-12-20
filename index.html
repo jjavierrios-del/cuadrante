@@ -371,9 +371,42 @@ async function fetchDatosServidor(){
     return (d && d.assignments) ? d : null;
   }catch(e){ servidorFallo(); return null; }
 }
+// v246 (fase 3 · paso 1): COPIA CIFRADA DE RESERVA. El servidor deja en GitHub `datos.cifrado.bin` («CQC1» + iv +
+// cuadrante cifrado con AES-GCM). Cada dispositivo pide una vez la clave al servidor con su clave de siempre y la guarda; así,
+// si Cloudflare no responde, podrá leer la copia de GitHub y descifrarla aquí. Nadie tiene que escribir nada.
+const KEY_CLAVE_COPIA = "cuadrante-clave-copia-v1";
+function claveCopiaLocal(){ try{ return localStorage.getItem(KEY_CLAVE_COPIA)||""; }catch(e){ return ""; } }
+let CLAVE_COPIA_PEDIDA = false;
+async function claveCopiaAsegurar(){
+  if(claveCopiaLocal() || CLAVE_COPIA_PEDIDA) return;
+  const url = ((state.buzon||{}).url||"").replace(/\/+$/,""), cl = claveDatos();
+  if(!url || !cl || DATOS_CLAVE_MALA || servidorEnPausa()) return;
+  CLAVE_COPIA_PEDIDA = true;
+  try{
+    const r = await fetchTiempo(url+"/clave-copia?clave="+encodeURIComponent(cl)+"&pid="+encodeURIComponent(MODE==="editor"?"":(esAdministrativo()?PID_AVISOS_ADMVO:(miPid()||"")))+"&t="+Date.now(), {cache:"no-store"}, 6000);
+    if(!r.ok) return; const d = await r.json().catch(()=>null);
+    if(d && d.k){ try{ localStorage.setItem(KEY_CLAVE_COPIA, d.k); }catch(e){} }
+  }catch(e){}
+}
+function copiaCifradaUrl(){ const raw = repoRawUrl(); return raw ? raw.replace(/data\.json$/, "datos.cifrado.bin") : "datos.cifrado.bin"; }
+// Descarga y descifra la copia. Devuelve {datos, sello} o {error}.
+async function leerCopiaCifrada(){
+  const k = claveCopiaLocal(); if(!k) return {error:"sin clave"};
+  if(!(window.crypto && crypto.subtle)) return {error:"navegador sin cifrado"};
+  try{
+    const r = await fetchTiempo(copiaCifradaUrl()+"?t="+Date.now(), {cache:"no-store"}, 15000);
+    if(!r.ok) return {error:"no se encuentra ("+r.status+")"};
+    const f = new Uint8Array(await r.arrayBuffer());
+    if(f.length < 32 || String.fromCharCode(f[0],f[1],f[2],f[3])!=="CQC1") return {error:"formato desconocido"};
+    const clave = await crypto.subtle.importKey("raw", Uint8Array.from(atob(k), c=>c.charCodeAt(0)), "AES-GCM", false, ["decrypt"]);
+    const plano = await crypto.subtle.decrypt({name:"AES-GCM", iv:f.subarray(4,16)}, clave, f.subarray(16));
+    const datos = JSON.parse(new TextDecoder().decode(plano));
+    return (datos && datos.assignments) ? {datos, sello:datos.publishedAt||""} : {error:"contenido inesperado"};
+  }catch(e){ return {error:"no se puede descifrar"}; }
+}
 async function fetchPublished(){
   const t = Date.now();
-  const srv = await fetchDatosServidor(); if(srv) return srv;
+  const srv = await fetchDatosServidor(); if(srv){ claveCopiaAsegurar(); return srv; }
   const raw = repoRawUrl();
   if(raw){
     try{
@@ -1721,7 +1754,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v245";
+const APP_VERSION = "v246";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -8000,6 +8033,7 @@ function pendSalud(){
   else if(dias!==null && dias<=30) out.push({nivel:dias<=7?"alta":"media", titulo:"El token de GitHub caduca "+(dias<=0?"hoy":dias===1?"mañana":"en "+dias+" días")+" ("+fecha(t.caduca)+")",
     lineas:["Cuando caduque, la app dejará de publicar el cuadrante y de recibir los cambios de administración."].concat(PEND_RENOVAR), boton:null});
   if(s.espejo && s.espejo.error && !s.espejo.ok) out.push({nivel:"media", titulo:"La copia privada de los datos no está al día", lineas:[(s.espejo.error.motivo||"")+". Mientras tanto, la app sigue usando la copia de siempre."], boton:null});
+  if(s.cifrada && s.cifrada.error && !s.cifrada.ok) out.push({nivel:"media", titulo:"La copia cifrada de reserva no está al día", lineas:[(s.cifrada.error.motivo||"")+". No afecta al uso normal de la app."], boton:null});   // v246
   if(c.ok===false) out.push({nivel:"media", titulo:"La copia nocturna ha fallado"+(c.fallos>1?" "+c.fallos+" noches seguidas":""), lineas:[(c.motivo||"")+". Mientras tanto, descarga una copia a mano en Ajustes → Copia de seguridad."], boton:null});
   if(s.at && Date.now()-Date.parse(s.at) > 36*36e5) out.push({nivel:"media", titulo:"El servidor no hace su comprobación nocturna desde el "+fecha(s.at), lineas:["Revisa en Cloudflare que los temporizadores (Triggers → Cron) del Worker siguen activos."], boton:null});
   return out;
@@ -8971,14 +9005,25 @@ function viewEquipo(){
   // v202: quién lee ya los datos del servidor con su clave (fase 2 de los datos privados)
   if(!ui.lectores && buzonClaveAdmin() && (state.buzon||{}).url){
     ui.lectores = {cargando:true};
-    repServidor("/lectores?admin="+encodeURIComponent(buzonClaveAdmin())+"&t="+Date.now()).then(d=>{ ui.lectores = d.error ? {error:d.error} : {lista:d.lectores||{}}; if(ui.tab==="equipo") render(); });
+    repServidor("/lectores?admin="+encodeURIComponent(buzonClaveAdmin())+"&t="+Date.now()).then(d=>{ ui.lectores = d.error ? {error:d.error} : {lista:d.lectores||{}, copia:d.copia||null}; if(ui.tab==="equipo") render(); });
+    // v246: ¿la copia cifrada de reserva se abre en este dispositivo y está al día?
+    claveCopiaAsegurar().then(()=>leerCopiaCifrada()).then(c=>{ ui.copiaCif = c; if(ui.tab==="equipo") render(); });
   }
   if(ui.lectores && ui.lectores.lista){
     const L = ui.lectores.lista, sin = state.physicians.filter(p=>!L[p.id]);
     html += '<div class="card" id="card-lectores"><h2>Datos protegidos</h2><p style="font-size:13px;margin-top:4px">'+
       (sin.length ? 'Aún no leen el cuadrante con su clave ('+sin.length+'): <b>'+sin.map(p=>esc(p.name)).join(", ")+'</b>. Basta con que abran la app con la versión nueva (si no la ven, que la cierren y la vuelvan a abrir).'
                   : '✓ Todo el equipo lee ya el cuadrante con su clave.')+
-      (L[PID_AVISOS_ADMVO] ? ' Administración: ✓.' : ' Administración: aún no.')+'</p></div>';
+      (L[PID_AVISOS_ADMVO] ? ' Administración: ✓.' : ' Administración: aún no.')+'</p>'+
+      (function(){ // v246: copia cifrada de reserva
+        const C = ui.lectores.copia; if(!C) return '';
+        const sinC = state.physicians.filter(p=>!C[p.id]), c = ui.copiaCif;
+        const estado = !c ? 'comprobando…' : c.error ? '⚠ en este dispositivo no se abre ('+esc(c.error)+')'
+          : (c.sello && PUBLISHED_AT && c.sello===PUBLISHED_AT ? '✓ se abre en este dispositivo y está al día' : '✓ se abre en este dispositivo (se pone al día al publicar)');
+        return '<p style="font-size:13px;margin-top:6px"><b>Copia cifrada de reserva</b> (por si el servidor no responde): '+estado+'. '+
+          (sinC.length ? 'Aún no tienen su clave ('+sinC.length+'): <b>'+sinC.map(p=>esc(p.name)).join(", ")+'</b>; la reciben solos al abrir la app.' : '✓ Todo el equipo tiene ya su clave.')+
+          (C[PID_AVISOS_ADMVO] ? ' Administración: ✓.' : ' Administración: aún no.')+'</p>';
+      })()+'</div>';
   }
   html += viewExtConfig();
   html += viewAdmRotConfig();

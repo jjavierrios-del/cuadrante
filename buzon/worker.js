@@ -198,6 +198,7 @@ async function editarCuadrante(env, mensaje, modificar) {
     if (guardar.ok) {
       try { await env.BUZON.put("pub-ultima", datos.publishedAt); } catch (e) { /* solo es una ayuda para detectar choques */ }
       await espejoPrivado(env, "data.json", textoB64(texto), mensaje, datos.publishedAt);      // v202
+      await copiaCifrada(env, texto, datos.publishedAt);                                         // v246
       return { ok: true, extra: r && r.extra };
     }
     if (guardar.status !== 409) {
@@ -249,6 +250,53 @@ async function espejoPrivado(env, ruta, contenidoB64, mensaje, sello) {
   }
 }
 function textoB64(texto) { return btoa(bytesABinario(new TextEncoder().encode(texto))); }
+
+// ================= COPIA CIFRADA DE RESERVA (v246, fase 3 · paso 1) =================
+// Cada escritura del cuadrante deja en el repositorio PÚBLICO `datos.cifrado.bin`: «CQC1» + iv (12 bytes) + el cuadrante
+// cifrado con AES-GCM 256, con una clave aleatoria que solo conoce el servidor (KV `clave-copia`) y que cada dispositivo
+// pide una vez con su clave (`/clave-copia`). Si Cloudflare no responde (bloqueos de operadoras), la app lee esta copia de
+// GitHub y la descifra en el móvil. Sin la clave, el archivo es ilegible. Sin comprimir: gzip costaría ~8 ms de CPU
+// (límite del plan gratuito: 10 ms); así cuesta lo mismo que el espejo privado (~2-3 ms).
+// Un fallo nunca hace fallar la escritura principal: se apunta en KV `cifrada` y lo vigila la salud nocturna.
+const ARCHIVO_CIFRADO = "datos.cifrado.bin";
+function b64Bytes(b64) { const bin = atob(b64); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u; }
+async function claveCopia(env) {
+  let k = await env.BUZON.get("clave-copia");
+  if (!k) { k = btoa(bytesABinario(crypto.getRandomValues(new Uint8Array(32)))); await env.BUZON.put("clave-copia", k); }
+  return k;
+}
+async function copiaCifrada(env, texto, sello) {
+  if (!env.GITHUB_TOKEN || !env.GH_OWNER || !env.GH_REPO) return { omitido: true };
+  const estado = (await env.BUZON.get("cifrada", "json")) || {};
+  try {
+    const clave = await crypto.subtle.importKey("raw", b64Bytes(await claveCopia(env)), "AES-GCM", false, ["encrypt"]);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv }, clave, new TextEncoder().encode(texto)));
+    const archivo = new Uint8Array(16 + ct.length);
+    archivo.set([0x43, 0x51, 0x43, 0x31], 0); archivo.set(iv, 4); archivo.set(ct, 16);          // «CQC1» + iv + cifrado
+    const contenido = btoa(bytesABinario(archivo));
+    const rama = env.GH_BRANCH || "main";
+    const base = "https://api.github.com/repos/" + env.GH_OWNER + "/" + env.GH_REPO + "/contents/";
+    const cab = { "Authorization": "Bearer " + env.GITHUB_TOKEN, "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "buzon-cuadrante" };
+    for (let intento = 0; intento < 3; intento++) {
+      // La versión actual (sha) se mira en el listado de la raíz: no descarga el archivo
+      let sha = null;
+      const l = await fetch(base + "?ref=" + encodeURIComponent(rama) + "&t=" + Date.now(), { headers: cab });
+      if (l.ok) { const lista = await l.json().catch(() => []); const f = Array.isArray(lista) ? lista.find((x) => x && x.name === ARCHIVO_CIFRADO) : null; if (f) sha = f.sha; }
+      else throw new Error("no se ha podido leer el repositorio (" + l.status + ")");
+      const g = await fetch(base + ARCHIVO_CIFRADO, { method: "PUT", headers: { ...cab, "Content-Type": "application/json" },
+        body: JSON.stringify({ message: "Copia cifrada " + (sello || ""), content: contenido, branch: rama, ...(sha ? { sha } : {}) }) });
+      if (g.ok) { estado.ok = { at: new Date().toISOString(), sello: sello || "" }; delete estado.error; await env.BUZON.put("cifrada", JSON.stringify(estado)); return { ok: true }; }
+      if (g.status !== 409 && g.status !== 422) throw new Error("GitHub ha rechazado la copia cifrada (" + g.status + ")");
+      await new Promise((z) => setTimeout(z, 300 + intento * 300));
+    }
+    throw new Error("choque repetido al guardar la copia cifrada");
+  } catch (e) {
+    estado.error = { at: new Date().toISOString(), motivo: String(e && e.message || e).slice(0, 160) };
+    await env.BUZON.put("cifrada", JSON.stringify(estado));
+    return { error: estado.error.motivo };
+  }
+}
 
 // v201: registro de cambios. Mismo formato que la app: celda «m/t/f» y una anotación por acción.
 function regCeldaTxt(a) { return a && (a.m || a.t || a.f) ? [a.m || "", a.t || "", a.f || ""].join("/") : ""; }
@@ -476,6 +524,10 @@ async function revisarSalud(env, copia) {
     salud.espejo = { ok: !esp.error && !!esp.datos && esp.datos === ult, ultimo: esp.ok || null, error: esp.error || null };
     if (esp.error && (!esp.ok || esp.error.at > esp.ok.at)) avisos.push("La copia privada de los datos ha fallado: " + esp.error.motivo + ".");
   }
+  // v246: la copia cifrada de reserva
+  { const cif = (await env.BUZON.get("cifrada", "json")) || {}; const ult = await env.BUZON.get("pub-ultima");
+    salud.cifrada = { ok: !cif.error && !!cif.ok && cif.ok.sello === ult, ultimo: cif.ok || null, error: cif.error || null };
+    if (cif.error && (!cif.ok || cif.error.at > cif.ok.at)) avisos.push("La copia cifrada de reserva ha fallado: " + cif.error.motivo + "."); }
   salud.avisos = avisos;
   await env.BUZON.put("salud", JSON.stringify(salud));
   if (avisos.length) await avisar(env, [PID_COORD], { t: "salud", txt: avisos.join(" ") });
@@ -1132,12 +1184,24 @@ async function atender(request, env, ctx) {
         return new Response(await r.text(), { headers: { "Content-Type": "application/json; charset=utf-8", ...CORS } });
       }
 
+      // ---------- Clave de la copia cifrada de reserva (v246) ----------
+      // Se da a quien tiene clave de lectura (coordinador, compañeros, administración). Cada dispositivo la pide una vez.
+      if (request.method === "GET" && ruta === "/clave-copia") {
+        const cl = url.searchParams.get("clave") || "";
+        if (!cl || ![env.CLAVE_PUBLICAR, env.CLAVE_ENVIO, env.CLAVE_ADMVO].some((c) => c && c === cl)) return json({ error: "Contraseña incorrecta." }, 403);
+        const pidC = url.searchParams.get("pid") || "";        // quién la tiene ya (para la tarjeta del coordinador)
+        if (/^([a-z0-9]{4,16}|__admvo__)$/.test(pidC) && (cl === env.CLAVE_ENVIO || cl === env.CLAVE_ADMVO)) await env.BUZON.put("ccop:" + pidC, new Date().toISOString());
+        return json({ ok: true, k: await claveCopia(env), archivo: ARCHIVO_CIFRADO });
+      }
+
       // ---------- Quién lee ya los datos con su clave (v202, solo el coordinador) ----------
       if (request.method === "GET" && ruta === "/lectores") {
         if (!env.CLAVE_ADMIN || (url.searchParams.get("admin") || "") !== env.CLAVE_ADMIN) return json({ error: "Clave de administración incorrecta." }, 403);
         const out = {};
         for (const k of (await env.BUZON.list({ prefix: "lect:" })).keys) out[k.name.slice(5)] = await env.BUZON.get(k.name);
-        return json({ ok: true, lectores: out });
+        const copia = {};                                       // v246: quién tiene ya la clave de la copia cifrada
+        for (const k of (await env.BUZON.list({ prefix: "ccop:" })).keys) copia[k.name.slice(5)] = 1;
+        return json({ ok: true, lectores: out, copia });
       }
 
       // ---------- Un mes del archivo, con clave (v202) ----------
@@ -1306,7 +1370,8 @@ async function atender(request, env, ctx) {
         }
         try { await env.BUZON.put("pub-ultima", selloPub); } catch (e) { /* ayuda para detectar choques */ }
         // v202: copia exacta en el repositorio privado, sin hacer esperar a quien publica
-        const esp = espejoPrivado(env, "data.json", contenido, "Cuadrante publicado " + selloPub, selloPub);
+        const esp = espejoPrivado(env, "data.json", contenido, "Cuadrante publicado " + selloPub, selloPub)
+          .then(() => copiaCifrada(env, texto, selloPub));                                       // v246: después, para no chocar en GitHub
         if (ctx && ctx.waitUntil) ctx.waitUntil(esp); else await esp;
         return json({ ok: true, publicado: selloPub, avisados: destinos.length });
       }
