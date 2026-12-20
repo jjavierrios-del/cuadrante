@@ -34,7 +34,7 @@ const HORARIO_CAL = {
   urgencia:{ ini: "090000", fin: "210000" },
   traficoHoras: 4
 };
-const ABS_CAL = { V: "Vacaciones", B: "Baja / IT", P: "Permiso", L: "Libranza" };
+const ABS_CAL = { V: "Vacaciones", A: "Ausencia", B: "Ausencia", P: "Permiso", L: "Libranza" };
 const esTraficoCal = (c) => !!c && /^TF[MT][123]$/.test(c);
 
 function nombreActividadCal(code) {
