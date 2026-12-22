@@ -268,6 +268,7 @@ const CONSULTAS = [
   {code:"RHBT",short:"RHT",group:"T",cls:"k-rhbt"},
   {code:"ADM",short:"ADM",group:"M",cls:"k-adm"},
   {code:"ADMT",short:"ADMT",group:"T",cls:"k-adm"},
+  {code:"TINT",short:"TINT",group:"T",cls:"k-int"},      // v251: INT de tarde, solo a mano (el generador no la asigna)
   {code:"TFM1",short:"TFM1",group:"M",cls:"k-tfm"},{code:"TFM2",short:"TFM2",group:"M",cls:"k-tfm"},
   {code:"TFM3",short:"TFM3",group:"M",cls:"k-tfm"},
   {code:"TFT1",short:"TFT1",group:"T",cls:"k-tft"},{code:"TFT2",short:"TFT2",group:"T",cls:"k-tft"},
@@ -1635,7 +1636,8 @@ function codeMapFor(days){
 }
 // El generador nunca reparte consultas de Tráfico: son voluntarias y se piden aparte
 // ADM (actividad administrativa) y Tráfico nunca los reparte el generador: se asignan a mano
-const esManual = c => esTrafico(c) || c==="ADM" || c==="ADMT";
+const esManual = c => esTrafico(c) || c==="ADM" || c==="ADMT" || c==="TINT";   // v251: TINT solo a mano
+const SOLO_COORD = ["TINT"];   // v251: actividades que solo pone el coordinador (no se piden en cambios)
 function poolCodes(){ return MORNING.filter(c=>state.settings.required[c.code] && !esManual(c.code)).map(c=>c.code); }
 function reqAfternoon(){ return AFTERNOON.filter(c=>state.settings.required[c.code] && !esManual(c.code)).map(c=>c.code); }
 
@@ -1745,7 +1747,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v250";
+const APP_VERSION = "v251";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -2549,6 +2551,7 @@ function applyRequestCore(r){
       return "La actividad "+nueva+" no es de "+(slot==="t"?"tarde":"mañana")+".";
     if(a[slot] === nueva) return "Ya tiene esa actividad asignada.";
     if(esTrafico(nueva)) return "Las consultas de Tráfico se piden con su propio tipo de solicitud, indicando la hora.";
+    if(SOLO_COORD.indexOf(nueva)>=0) return "La "+nueva+" solo la pone el coordinador.";
     const perfilAct = actividadPerfil(p, nueva);
     if(perfilAct) return perfilAct;
     // Esa actividad no puede estar ocupada por otro compañero ese día y turno (salvo ADM y ADMT)
@@ -2912,13 +2915,13 @@ function cadenaParte(part){
 // Actividades en las que puede reconvertirse una AL (mañana) o una ALT (tarde)
 function cadenaReconversiones(slot){
   const grupo = slot==="t" ? "T" : "M";
-  return Object.keys(byCode).filter(c=> byCode[c].group===grupo && !esAL(c) && !esTrafico(c) && c!=="ADM" && c!=="ADMT");
+  return Object.keys(byCode).filter(c=> byCode[c].group===grupo && !esAL(c) && !esTrafico(c) && c!=="ADM" && c!=="ADMT" && SOLO_COORD.indexOf(c)<0);
 }
 function cadenaPerfil(p, cod){
   // «No hace RHB» incluye las de tarde (RHBT1, RHBT2, RHBT): decisión de Javier, v181
   if((cod==="RHB1"||cod==="RHB2"||cod==="RHBT1"||cod==="RHBT2"||cod==="RHBT") && p.noRhb) return "no hace RHB";
   if(cod==="ALRU" && p.noAlru) return "no hace ALRU";
-  if(cod==="ALINTER" && p.noInt) return "no hace ALINTER";
+  if((cod==="ALINTER"||cod==="TINT") && p.noInt) return "no hace INT";
   if(cod==="ORT" && p.noOrt) return "no hace ORT";
   if(cod==="RXINT" && p.noRxint) return "no hace RXINT";
   if((cod==="URG"||cod==="URGLV") && p.noUrg) return "no hace urgencias entre semana";
@@ -3645,7 +3648,7 @@ function solicitudFormHTML(){
     const actualA = cel[slotA] || "";
     const grupoA = (slotA==="t") ? "T" : "M";
     // v181: los tráficos no se piden por aquí (tienen su propio tipo de solicitud, con hora obligatoria)
-    const libresA = CONSULTAS.filter(c=>c.group===grupoA && c.code!==actualA && !esTrafico(c.code));
+    const libresA = CONSULTAS.filter(c=>c.group===grupoA && c.code!==actualA && !esTrafico(c.code) && SOLO_COORD.indexOf(c.code)<0);
     const ocupadaPor = (code)=>{
       if(ACTIVIDAD_REPETIBLE.indexOf(code)>=0) return "";       // ADM y ADMT pueden tenerlas varios a la vez
       const q = state.physicians.find(x=>{
@@ -4708,7 +4711,7 @@ function validarIntercambio(pidA, dateA, pidB, dateB){
     if(!cod) return null;
     if(/^RHBT?[12]?$/.test(cod) && cod!=="RHBT0" && quien.noRhb) return "no hace RHB";   // incluye las de tarde (v182)
     if(cod==="ALRU" && quien.noAlru) return "no hace ALRU";
-    if(cod==="ALINTER" && quien.noInt) return "no hace ALINTER";
+    if((cod==="ALINTER"||cod==="TINT") && quien.noInt) return "no hace INT";
     if(cod==="ORT" && quien.noOrt) return "no hace ORT";
     if(cod==="RXINT" && quien.noRxint) return "no hace RXINT";
     if(cod==="RHBT" && !(quien.pref==="RHB1"||quien.pref==="RHB2")) return "no tiene RHB como consulta habitual (RHBT)";
@@ -4834,7 +4837,7 @@ function validarDoble(pidA, pidB, pares){
     if(!cod) return null;
     if(/^RHBT?[12]?$/.test(cod) && cod!=="RHBT0" && quien.noRhb) return "no hace RHB";   // incluye las de tarde (v182)
     if(cod==="ALRU" && quien.noAlru) return "no hace ALRU";
-    if(cod==="ALINTER" && quien.noInt) return "no hace ALINTER";
+    if((cod==="ALINTER"||cod==="TINT") && quien.noInt) return "no hace INT";
     if(cod==="ORT" && quien.noOrt) return "no hace ORT";
     if(cod==="RXINT" && quien.noRxint) return "no hace RXINT";
     if(cod==="RHBT" && !(quien.pref==="RHB1"||quien.pref==="RHB2")) return "no tiene RHB como consulta habitual (RHBT)";
@@ -4972,7 +4975,7 @@ function validarCesion(pidA, fecha, part, pidB){
   // ¿puede hacerla?
   if(/^RHBT?[12]?$/.test(code) && pb.noRhb) return esc(pb.name)+" no hace RHB.";   // incluye las de tarde (v182)
   if(code==="ALRU" && pb.noAlru) return esc(pb.name)+" no hace ALRU.";
-  if(code==="ALINTER" && pb.noInt) return esc(pb.name)+" no hace ALINTER.";
+  if((code==="ALINTER"||code==="TINT") && pb.noInt) return esc(pb.name)+" no hace INT.";
   if(code==="ORT" && pb.noOrt) return esc(pb.name)+" no hace ORT.";
   if(code==="RXINT" && pb.noRxint) return esc(pb.name)+" no hace RXINT.";
   if(slot!=="f" && !codigoLibreEn(code, fecha, slot, [pa.id, pb.id]))
@@ -9011,6 +9014,15 @@ function viewEquipo(){
     ui.copiaCifAt = Date.now();
     claveCopiaAsegurar().then(()=>leerCopiaCifrada()).then(c=>{ ui.copiaCif = c; if(ui.tab==="equipo") render(); });
   }
+  // v251: la tarjeta aparece siempre para el coordinador; si no se puede cargar, dice por qué
+  if(MODE==="editor" && !(ui.lectores && ui.lectores.lista)){
+    const motivo = !(state.buzon||{}).url ? 'Falta la dirección del servidor (Ajustes → Buzón de solicitudes).'
+      : !buzonClaveAdmin() ? 'En este dispositivo falta la clave de administración del buzón (Ajustes → Buzón de solicitudes). Sin ella no se puede consultar quién está protegido.'
+      : (ui.lectores && ui.lectores.error) ? '⚠ No se ha podido consultar el servidor: '+esc(ui.lectores.error)
+      : 'Consultando el servidor…';
+    html += '<div class="card" id="card-lectores"><h2>Datos protegidos</h2><p style="font-size:13px;margin-top:4px">'+motivo+'</p>'+
+      ((ui.lectores && ui.lectores.error) ? '<button class="btn" style="margin-top:8px" data-action="lectores-reintentar">Volver a intentarlo</button>' : '')+'</div>';
+  }
   if(ui.lectores && ui.lectores.lista){
     const L = ui.lectores.lista, sin = state.physicians.filter(p=>!L[p.id]);
     html += '<div class="card" id="card-lectores"><h2>Datos protegidos</h2><p style="font-size:13px;margin-top:4px">'+
@@ -9110,7 +9122,7 @@ function viewStats(){
       else if(c==="RXINT") r.RXINT++;
       else if(c==="ALRU") r.ALRU++;
       else if(c.indexOf("ALT")===0 || /^RHBT/.test(c)) r.ALT++;     // v219: también RHBT1/RHBT2 (antes contaban como RHB de mañana)
-      else if(c==="ALINTER") r.INT++;
+      else if(c==="ALINTER" || c==="TINT") r.INT++;      // v251: la INT de tarde cuenta como INT
       else if(c.indexOf("RHB")===0) r.RHB++;
       else if(c.indexOf("AL")===0) r.AL++;
     });
@@ -9336,7 +9348,7 @@ function viewAjustes(){
     '</div>'+
     '<p class="muted" style="margin-top:12px">Consultas de tarde con cobertura obligatoria:</p>'+
     '<div class="optgrid req" style="grid-template-columns:repeat(auto-fill,minmax(84px,1fr));margin-top:8px">'+
-    AFTERNOON.map(c=>'<button class="chip '+(state.settings.required[c.code]?c.cls+" on":"")+'" data-action="toggle-required" data-code="'+c.code+'">'+c.code+'</button>').join("")+
+    AFTERNOON.filter(c=>SOLO_COORD.indexOf(c.code)<0).map(c=>'<button class="chip '+(state.settings.required[c.code]?c.cls+" on":"")+'" data-action="toggle-required" data-code="'+c.code+'">'+c.code+'</button>').join("")+
     '</div></div>';
 
   html += '<div class="card"><h2>Festivos</h2>'+
@@ -12856,6 +12868,7 @@ document.addEventListener("click", e=>{
       break;
     }
     case "copia-cerrar": { ui.avisoCopia = null; renderModal(); break; }
+    case "lectores-reintentar": { ui.lectores = null; ui.copiaCifAt = 0; render(); break; }
     case "admvo-abrir": {
       if(window.confirm("Reabrir "+MONTHS[ui.month]+" "+state.year+" para los administrativos.\n\n"+
         "Se borrará el registro de cambios de ese mes.\n\n¿Continuar?")){
