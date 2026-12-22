@@ -268,7 +268,7 @@ const CONSULTAS = [
   {code:"RHBT",short:"RHT",group:"T",cls:"k-rhbt"},
   {code:"ADM",short:"ADM",group:"M",cls:"k-adm"},
   {code:"ADMT",short:"ADMT",group:"T",cls:"k-adm"},
-  {code:"TINT",short:"TINT",group:"T",cls:"k-int"},      // v251: INT de tarde, solo a mano (el generador no la asigna)
+  {code:"TINT",short:"TINT",group:"T",cls:"k-int"},      // v251: INT de tarde, solo a mano (el generador no la asigna); v252: horas extra, 0 turnos
   {code:"TFM1",short:"TFM1",group:"M",cls:"k-tfm"},{code:"TFM2",short:"TFM2",group:"M",cls:"k-tfm"},
   {code:"TFM3",short:"TFM3",group:"M",cls:"k-tfm"},
   {code:"TFT1",short:"TFT1",group:"T",cls:"k-tft"},{code:"TFT2",short:"TFT2",group:"T",cls:"k-tft"},
@@ -1589,7 +1589,9 @@ const esc = s=>String(s==null?"":s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&l
 const isEmptyA = a=>!a||(!a.m&&!a.t&&!a.f);
 // Consultas de Tráfico: voluntarias, se pagan como horas extra y NO computan como turnos
 const esTrafico = c => !!c && /^TF[MT][123]$/.test(c);
-const turnosOf = a=>!a?0:((a.f==="URG"||a.f==="URGLV")?2:(a.f?0:((a.m&&!esTrafico(a.m)?1:0)+(a.t&&!esTrafico(a.t)?1:0))));
+// v252: los tráficos y la TINT (INT de tarde, horas extra) no cuentan para la jornada
+const sinJornada = c => esTrafico(c) || c==="TINT";
+const turnosOf = a=>!a?0:((a.f==="URG"||a.f==="URGLV")?2:(a.f?0:((a.m&&!sinJornada(a.m)?1:0)+(a.t&&!sinJornada(a.t)?1:0))));
 // v172: lo que viene dentro de una solicitud (fechas, códigos) se muestra en pantalla;
 // se le quitan los signos con los que podría colarse código.
 const sinHtml = t => String(t==null ? "" : t).replace(/[<>"'`&]/g, "");
@@ -1747,7 +1749,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v251";
+const APP_VERSION = "v252";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
