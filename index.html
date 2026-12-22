@@ -1745,7 +1745,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v248";
+const APP_VERSION = "v249";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -2597,7 +2597,7 @@ function applyRequestCore(r){
     dias.forEach(d=>{ const m=d.slice(0,7); porMes[m]=(porMes[m]||0)+1; });
     for(const m in porMes){
       const mo = Number(m.slice(5,7))-1;
-      const ya = diasLibresDelMes(p.id, mo).filter(d=>!dias.includes(d)).length;
+      const ya = diasLibresDelMes(p.id, mo, Number(m.slice(0,4))).filter(d=>!dias.includes(d)).length;
       if(ya + porMes[m] > MAX_DIAS_LIBRES)
         return "Supera el máximo de "+MAX_DIAS_LIBRES+" días en "+MONTHS[mo]+" (ya tiene "+ya+").";
     }
@@ -3614,7 +3614,7 @@ function solicitudFormHTML(){
     d5.libres = Array.isArray(d5.libres) ? d5.libres : [];
     const total = d5.libres.length;
     const mesRef = (d5.libres[0]||rq.date||"").slice(0,7);
-    const yaPedidos = (p && mesRef) ? diasLibresDelMes(p.id, Number(mesRef.slice(5,7))-1) : [];
+    const yaPedidos = (p && mesRef) ? diasLibresDelMes(p.id, Number(mesRef.slice(5,7))-1, Number(mesRef.slice(0,4))) : [];
     core = '<p class="tiny" style="margin-top:10px">Facultativo</p>'+
       '<div class="row" style="margin-top:4px">'+physSel("rq-phys", p?p.id:"")+'</div>'+
       '<p class="tiny" style="margin-top:12px">Días que no puedes trabajar (máximo '+MAX_DIAS_LIBRES+' al mes)</p>'+
@@ -5497,8 +5497,9 @@ function permisosDelAnio(pid, anio, todos){
   return out.sort();
 }
 function esDiaLibre(pid, dkey){ return !!(state.diasLibres||{})[pid+"|"+dkey]; }
-function diasLibresDelMes(pid, mo){
-  const pre = state.year+"-"+pad(mo+1);
+// v249: el año va con la fecha pedida (antes usaba el año en pantalla y en diciembre no frenaba las de enero)
+function diasLibresDelMes(pid, mo, anio){
+  const pre = (anio===undefined ? state.year : anio)+"-"+pad(mo+1);
   return Object.keys(state.diasLibres||{}).filter(k=>{
     const i=k.indexOf("|");
     return k.slice(0,i)===pid && k.slice(i+1).indexOf(pre)===0;
@@ -12331,7 +12332,7 @@ document.addEventListener("click", e=>{
       if(act==="nodisp-on"){
         const p2 = state.physicians.find(x=>x.id===pidND);
         const mo = Number(dateND.slice(5,7))-1;
-        const ya = diasLibresDelMes(pidND, mo).length;
+        const ya = diasLibresDelMes(pidND, mo, Number(dateND.slice(0,4))).length;
         if(ya >= MAX_DIAS_LIBRES &&
            !window.confirm((p2?p2.name:"Este facultativo")+" ya tiene "+ya+" días de no disponibilidad en "+MONTHS[mo]+
              " (el máximo habitual es "+MAX_DIAS_LIBRES+").\n\n¿Añadir este de todos modos?")) break;
