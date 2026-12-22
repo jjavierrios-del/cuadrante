@@ -1745,7 +1745,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v249";
+const APP_VERSION = "v250";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -9481,7 +9481,7 @@ function renderModal(){
   }
   // Recordatorio de copia de seguridad al cerrar un mes
   if(ui.avisoCopia){
-    const hayServidor = !!((state.buzon||{}).url && buzonClaveAdmin());
+    const hayServidor = !!((state.buzon||{}).url && buzonClavePublicar());   // v250: la copia va con la contraseña de publicación
     root.innerHTML = '<div class="overlay" data-action="copia-cerrar"><div class="modal" data-stop="1">'+
       '<b style="font-size:17px">Haz una copia de seguridad</b>'+
       '<p class="muted" style="margin-top:6px;font-size:14px">Acabas de cerrar <b>'+esc(ui.avisoCopia)+'</b> para administración. '+
@@ -9490,7 +9490,7 @@ function renderModal(){
         '<button class="btn primary" style="width:100%;padding:11px" data-action="copia-descargar">Descargar copia (archivo JSON)</button>'+
         (hayServidor
           ? '<button class="btn" style="width:100%;margin-top:8px;padding:11px" data-action="copia-servidor">Guardar copia en el servidor</button>'
-          : '<p class="muted" style="font-size:12px;margin-top:8px">Para guardarla en el servidor, configura el buzón y su clave de administración en Ajustes.</p>')+
+          : '<p class="muted" style="font-size:12px;margin-top:8px">Para guardarla en el servidor, configura el buzón y la contraseña de publicación en Ajustes.</p>')+
       '</div>'+
       '<div class="row" style="margin-top:14px"><button class="btn" style="flex:1" data-action="copia-cerrar">Ahora no</button></div>'+
       '</div></div>';
@@ -12841,23 +12841,18 @@ document.addEventListener("click", e=>{
       break;
     }
     case "copia-servidor": {
-      const b = state.buzon||{};
-      const admin = buzonClaveAdmin();
-      if(!b.url){ window.alert("El servidor no está configurado (Ajustes → Buzón de solicitudes)."); break; }
-      if(!admin){ window.alert("Falta la clave de administración del buzón (Ajustes → Buzón de solicitudes)."); break; }
+      // v250: antes enviaba la clave de administración del buzón y el servidor respondía «Contraseña incorrecta»
+      const mesCopia = ui.avisoCopia || "";
       setSave("Guardando copia…");
-      fetch(b.url.replace(/\/+$/,"")+"/copia", {
-        method:"POST", headers:{"Content-Type":"application/json"},
-        body: JSON.stringify({admin: admin, datos: JSON.stringify(state)})
-      }).then(r=>r.json()).then(d=>{
-        if(d && d.ok){
+      guardarCopiaServidor("Cierre para administración: "+mesCopia).then(err=>{
+        if(!err){
           window.alert("Copia guardada en el servidor.\n\nSe conserva 180 días. Puedes recuperarla desde Ajustes si algún día hiciera falta.");
           setSave("✓ Copia guardada");
         }else{
-          window.alert("No se ha podido guardar: "+((d&&d.error)||"error desconocido"));
+          window.alert("No se ha podido guardar: "+err);
           setSave("⚠ No guardada");
         }
-      }).catch(()=>{ window.alert("Sin conexión con el servidor."); setSave("⚠ Sin conexión"); });
+      });
       break;
     }
     case "copia-cerrar": { ui.avisoCopia = null; renderModal(); break; }
