@@ -1749,7 +1749,7 @@ function applyCode(pid, dateKey, code){
 }
 
 // ------------------ Solicitudes de cambio ------------------
-const APP_VERSION = "v252";
+const APP_VERSION = "v253";
 // Identificador del dispositivo: sirve para no avisarte de TUS PROPIAS publicaciones
 const DEVICE_ID = (function(){
   try{
@@ -8390,6 +8390,13 @@ function viewMisSolicitudes(){
 }
 
 function viewCuadrante(){
+  // v253: en consulta y sin equipo, lo que falta es la clave de acceso (no hay nada que «añadir»)
+  if(!state.physicians.length && MODE==="viewer"){
+    return '<div class="card" style="text-align:center;padding:36px">'+
+      '<h2>Falta la clave de acceso</h2>'+
+      '<p class="muted" style="margin-top:6px">Para ver el cuadrante, escribe la clave que te facilita el coordinador. Solo se pide una vez.</p>'+
+      '<button class="btn primary" data-action="clave-entrar" style="margin-top:14px">Introducir clave</button></div>';
+  }
   if(!state.physicians.length){
     return '<div class="card" style="text-align:center;padding:36px">'+
       '<h2>Aún no hay facultativos</h2>'+
@@ -12870,6 +12877,7 @@ document.addEventListener("click", e=>{
       break;
     }
     case "copia-cerrar": { ui.avisoCopia = null; renderModal(); break; }
+    case "clave-entrar": { entrarConClave(); break; }
     case "lectores-reintentar": { ui.lectores = null; ui.copiaCifAt = 0; render(); break; }
     case "admvo-abrir": {
       if(window.confirm("Reabrir "+MONTHS[ui.month]+" "+state.year+" para los administrativos.\n\n"+
@@ -13670,6 +13678,24 @@ function applyPublished(d){
   PUBLISHED_AT = d.publishedAt||null;
   regRebase();          // v201: lo que llega de lo publicado ya está anotado donde se hizo
 }
+// v253: pide la clave, la comprueba contra el servidor y solo la guarda si vale
+async function entrarConClave(){
+  const v = String(window.prompt("Clave de acceso\n\nTe la facilita el coordinador.")||"").trim();
+  if(!v) return;
+  let r = null;
+  try{ r = await fetchTiempo(buzonUrl()+"/datos?clave="+encodeURIComponent(v)+"&t="+Date.now(), {cache:"no-store"}, 15000); }catch(e){}
+  if(r && r.status===403){ window.alert("Clave incorrecta. Revisa mayúsculas y espacios."); return; }
+  const d = (r && r.ok) ? await r.json().catch(()=>null) : null;
+  if(!d || !d.assignments){ window.alert("No se ha podido conectar con el servidor. Comprueba la conexión y vuelve a intentarlo."); return; }
+  setClaveEnvio(v); setClaveAdmvo("");     // una clave antigua guardada taparía la nueva
+  DATOS_CLAVE_MALA = false; SRV_FALLO_HASTA = 0;
+  MODE = "viewer";
+  PUB_TIENE_PASS = !!(d.tienePass || d.adminPass || d.adminPass2);
+  applyPublished(d);
+  claveCopiaAsegurar();
+  setSave("Solo consulta");
+  render();
+}
 // ---- Actualización automática de la versión publicada ----
 // El equipo no tiene que pulsar nada: la app comprueba si hay una publicación más reciente
 // al volver a primer plano y cada minuto mientras esté abierta.
@@ -13725,7 +13751,8 @@ async function boot(){
   // Adoptar la contraseña publicada aunque este dispositivo tenga datos antiguos sin ella
   if(published) PUB_TIENE_PASS = !!(published.tienePass || published.adminPass || published.adminPass2);
   if(published && published.adminPass && !state.adminPass) state.adminPass = published.adminPass;
-  if(published && !hasLocal){ MODE="viewer"; applyPublished(published); }
+  // v253: también si este dispositivo quedó guardado sin equipo (p. ej. tras escribir mal la clave)
+  if(published && (!hasLocal || (!state.physicians.length && PUB_TIENE_PASS && !estaAutenticado()))){ MODE="viewer"; applyPublished(published); }
   else if(published && hasLocal && published.publishedAt &&
           !(published.publishedBy && published.publishedBy===DEVICE_ID) &&
           (!state.updatedAt || published.publishedAt > state.updatedAt)){
